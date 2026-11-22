@@ -1,0 +1,51 @@
+# Build outputs
+build/
+build-*/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+*.o
+*.a
+*.so
+*.so.*
+*.d
+*.exe
+vehicle_ui
+vehicle_app
+
+# Runtime data / large media
+*.wav
+*.raw
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.pdf
+*.zip
+*.7z
+*.tar
+*.gz
+*.lnk
+*.log
+*.pid
+*.lock
+
+# Notes, rules, debug records, design mockups, user files
+Linux学习笔记/
+Debug/
+Design/
+GPT工作产物/
+User/
+*.md
+!tests/README.md
+笔记守则.md
+
+# Local editor / OS files
+.vscode/
+.idea/
+.cache/
+*.swp
+*.tmp
+Thumbs.db

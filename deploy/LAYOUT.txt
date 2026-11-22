@@ -1,0 +1,29 @@
+/opt/vehicle 目录约定
+====================
+
+bin/vehicle_ui       车机主程序
+config/settings.conf 持久化配置（音量、亮度、单位）
+                     保存时先写同目录 .tmp.XXXXXX，成功后替换并同步
+media/*.wav          音频目录
+logs/vehicle.log     运行日志
+run/                 运行时状态，不是程序，不要手动改
+  vehicle_ui.lock      单实例锁（防止同时跑两个 UI）
+system/              预留给后续系统文件（服务、脚本、资源）
+run.sh               统一启动脚本
+stop.sh              停止程序并清理单实例锁
+
+启动：
+    /opt/vehicle/run.sh
+
+停止：
+    /opt/vehicle/stop.sh
+
+说明：
+- 如果 run.sh 提示 already running，先执行 stop.sh。
+- 正常情况下不要删除 run/ 里的文件；stop.sh 会清理。
+- 默认配置键：volume_playback / volume_headphone / volume_speaker / brightness / units_speed。
+- 默认耳机音量 80，Playback/Speaker 100；已有旧 volume 键仍可读取，新键优先。
+- 播放按钮提供播放/停止；当前 aplay 后端停止后重新播放从头开始。
+- SIGINT/SIGTERM 通过 UI tick 请求正常退出；stop.sh 等待最多 5s，再处理未响应实例。
+- 不要把源码中的默认值当成板端当前音量；实际状态以加载配置、mixer 返回值和界面为准。
+- aplay 正常退出由 aboutToQuit 处理；父进程被强杀时由 PR_SET_PDEATHSIG=SIGKILL 终止，不再依赖 aplay.pid。
