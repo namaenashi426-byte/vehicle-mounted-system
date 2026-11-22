@@ -39,6 +39,7 @@ Design/
 GPT工作产物/
 User/
 *.md
+!README.md
 !tests/README.md
 笔记守则.md
 
