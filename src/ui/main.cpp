@@ -356,12 +356,6 @@ int main(int argc, char *argv[])
     /* 锁覆盖整个事件循环，防止多个实例争用触摸和声卡；正常返回时析构释放。 */
     QDir().mkpath("/opt/vehicle/run");
     QLockFile instanceLock("/opt/vehicle/run/vehicle_ui.lock");
-    /*
-     * 长期持有的锁不能按“文件年龄”判陈旧：
-     * 否则锁文件超过默认 30s 后，第二个实例可能把它当 stale lock 删除。
-     * 设为 0 后仍会通过 PID、进程名、host/boot id 判断旧进程是否真的死亡。
-     */
-    instanceLock.setStaleLockTime(0);
     if (!instanceLock.tryLock(200)) {
         switch (instanceLock.error()) {
         case QLockFile::LockFailedError:
