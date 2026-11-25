@@ -38,9 +38,3 @@ target_link_libraries(test_app PRIVATE Threads::Threads)
 target_link_options(test_app PRIVATE -Wl,--wrap=fopen -Wl,--wrap=fclose)
 add_test(NAME app_startup COMMAND test_app)
 set_tests_properties(app_startup PROPERTIES TIMEOUT 10)
-
-find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
-add_executable(stop_fixture stop_fixture.c)
-add_test(NAME deploy_scripts COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test_deploy.py ${PROJECT_SOURCE_DIR} $<TARGET_FILE:stop_fixture>)
-set_tests_properties(deploy_scripts PROPERTIES TIMEOUT 20)

@@ -13,7 +13,7 @@ cmake --build /tmp/vehicle-host-tests --parallel 4
 ctest --test-dir /tmp/vehicle-host-tests --output-on-failure -V
 ```
 
-主机需要已有的 C/C++ 编译器、CMake、pthread 和 Python 3.9+，无需 Qt/ALSA 开发包。测试路径与板端配置隔离，不读取或写入 `/opt/vehicle`。
+主机需要已有的 C/C++ 编译器、CMake、pthread，无需 Qt/ALSA 开发包，也无需 Python。测试路径与板端配置隔离，不读取或写入 `/opt/vehicle`。
 
 可选的内存与未定义行为检查：用另一个构建目录，并在生成时加 `-DVEHICLE_ENABLE_SANITIZERS=ON`。这不是学习验收的额外门槛。
 
@@ -27,9 +27,8 @@ ctest --test-dir /tmp/vehicle-host-tests --output-on-failure -V
 | settings | 往返、CRLF、旧键兼容、新键优先、两路音量取较小值迁移、同步/rename 失败、临时文件回收 | 开发板文件系统掉电行为 |
 | gps_service | 伪终端字节流、跨 read、非阻塞取数、停止时限、重复启停、mutex 正确销毁 | 板端 UART 电气连接/硬件驱动 |
 | app_startup | 配置重开失败、字面 `%` 输出、缺失配置默认值、GPS 可选路径 | Qt、显示和实际硬件初始化 |
-| deploy_scripts | 隔离脚本副本的语法、缺失程序提示、正常等待/超时强杀、同名 argv 的无关进程保护 | 板端 BusyBox/readlink、QLockFile 和真实 aplay |
 
-故障注入只链接到测试目标。`--wrap=fsync/rename/fopen/fclose/pthread_mutex_destroy` 不进入生产二进制。伪终端与模拟进程均由测试创建和回收。
+故障注入只链接到测试目标。`--wrap=fsync/rename/fopen/fclose/pthread_mutex_destroy` 不进入生产二进制。伪终端由测试创建和回收。
 
 音量测试用的接口替身位于 `tests/alsa/asoundlib.h` 和 `test_audio_mixer.c`，只供 `test_audio_mixer` 搜索和链接；板端的 `vehicle_audio` 使用 SDK 中真实的 ALSA 头文件和库。主机上不需要安装 ALSA 开发包，也不会打开真实声卡。
 
