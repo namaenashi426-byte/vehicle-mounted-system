@@ -28,8 +28,11 @@ AudioFinishDecision audio_finish_decide(const AudioFinishContext *context)
         return result;
     }
     if (context->manual_stop) return result;
-    /* NormalExit 不代表业务成功：aplay 也会用非零退出码报告文件/声卡错误。
-     * 故障停止在 Error，等待用户重试，避免 RepeatAll/One 无限重启坏文件。 */
+    /* !normal_exit 与 exit_code 不是同一层：
+     *   !normal_exit：被信号终止，exit_code 不能当业务退出码；
+     *   normal_exit && exit_code != 0：正常结束但 aplay 报业务错误。
+     * 当前合并成 OR，所以只能放在 manual 之后，避免主动 terminate 的
+     * CrashExit/信号状态被 exit_code 误判成播放失败；同时放在 Repeat 之前。 */
     if (!context->normal_exit || context->exit_code != 0) {
         result.action = AUDIO_FINISH_ERROR;
         return result;

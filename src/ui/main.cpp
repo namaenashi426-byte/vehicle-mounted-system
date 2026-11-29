@@ -1100,12 +1100,16 @@ int main(int argc, char *argv[])
     });
 
     QObject::connect(audio_play, &QProcess::errorOccurred, [&](QProcess::ProcessError error) {
-        /* terminate/超时 kill 引起的 Crashed 属于主动停止，保留 pendingTrack。
-         * 否则切歌先收到 error 再收到 finished 时，目标曲目会被误清除。 */
+        /* 手动操作触发的 terminate/超时 kill 会引发 Crashed 。
+         * 此时应视作主动停止，而非发生进程错误。
+         * 否则切歌先收到 errorrOccurred 再收到 finished 时，pendingTrack 会被误清除。 */
         if (shuttingDown || (error == QProcess::Crashed && manualStop)) return;
-        if (audio_play->state() == QProcess::NotRunning) {
-            audio_stop_timer.stop();
-        }
+        
+        // if (audio_play->state() == QProcess::NotRunning) {
+        //     audio_stop_timer.stop();
+        // }  // 判断为没必要
+
+        /* 非手动 Crashed 以及其它进程错误*/
         pendingTrack = -1;
         processFailed = true;
         global_audio_state = AudioError;
@@ -1113,6 +1117,8 @@ int main(int argc, char *argv[])
         set_audio_status("Playback error");
         qWarning() << "QProcess error:" << audio_process_error_name(error)
                    << audio_play->errorString();
+        /* 发生 Crashed 进程错误时进程已死，不需要再停止，但进程状态可能仍为 Running；
+         * 发生非 Crashed 进程错误且进程仍在运行时，停止该进程 */ 
         if (error != QProcess::Crashed && audio_play->state() != QProcess::NotRunning) {
             audio_stop_timer.start(1000);
             audio_play->terminate();
