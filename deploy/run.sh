@@ -4,6 +4,8 @@ trap '' HUP
 export QT_QPA_PLATFORM=linuxfb
 export QT_QPA_GENERIC_PLUGINS=tslib:/dev/input/event1
 mkdir -p /opt/vehicle/logs /opt/vehicle/run /opt/vehicle/config /opt/vehicle/media || exit 1
+# 关闭 evbug 输入事件打印，避免每次触摸刷串口日志。
+rmmod evbug 2>/dev/null || true
 cd /opt/vehicle || exit 1
 
 if [ ! -x /opt/vehicle/bin/vehicle_ui ]; then

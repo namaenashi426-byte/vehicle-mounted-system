@@ -668,6 +668,7 @@ int main(int argc, char *argv[])
 
     QWidget window;
     window.resize(WINDOW_WIDTH, WINDOW_HEIGHT);
+    window.setFixedSize(WINDOW_WIDTH, WINDOW_HEIGHT);
 
     /* ======================== 外层：左栏 + 主区 ======================== */
     /* 加入布局后控件由 Qt 父子关系管理；objectName 用于 QSS 样式匹配。 */
@@ -1822,6 +1823,10 @@ int main(int argc, char *argv[])
     pages->addWidget(mediaPage);
     pages->addWidget(settingsPage);
     pages->addWidget(tripPage);
+    /* 页面栈只吃主区域剩余高度；不要让 Trip/Settings 的 sizeHint
+     * 反向把 Media 页撑高，导致底部控制条被窗口裁掉。 */
+    pages->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    pages->setMinimumSize(0, 0);
 
     /* [&] 引用 main 内的同一组控件，变量须覆盖事件循环的整个运行期。 */
     auto setPage = [&](int index) {
