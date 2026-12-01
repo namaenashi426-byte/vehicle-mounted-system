@@ -27,6 +27,10 @@ typedef struct {
  * 否则新建 trip_YYYYmmdd_HHMMSS.csv。0 成功，-1 失败。 */
 int trip_recorder_open(TripRecorder *recorder, const char *dir);
 
+/* 结束当前行程并立即开始一个新的 CSV（同一目录、文件名冲突加后缀）。
+ * 调用前须先 trip_recorder_close；0 成功，-1 失败。 */
+int trip_recorder_start_new(TripRecorder *recorder, const char *dir);
+
 /* 追加一个有效定位；无效/重复点忽略。
  * 1 已写入，0 忽略，-1 写失败（recording 会被置 0）。 */
 int trip_recorder_add(TripRecorder *recorder, const GpsFix *fix);

@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
+#include <unistd.h>
 
 #define TRIP_EARTH_RADIUS_KM 6371.0088
 #define TRIP_MIN_MOVE_KM 0.001   /* 1 米：过滤静止漂移，避免距离虚增 */
@@ -108,6 +109,58 @@ static void load_existing_summary(TripRecorder *recorder)
     fclose(file);
 }
 
+static int write_header(TripRecorder *recorder)
+{
+    if (fprintf(recorder->file,
+                "wall_time,lat,lon,utc_time,utc_ms,fix_quality,satellites,distance_km\n") < 0 ||
+        fflush(recorder->file) != 0) {
+        fclose(recorder->file);
+        recorder->file = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+int trip_recorder_start_new(TripRecorder *recorder, const char *dir)
+{
+    if (!recorder || !dir)
+        return -1;
+
+    memset(recorder, 0, sizeof(*recorder));
+    if (ensure_dir(dir) != 0)
+        return -1;
+
+    const time_t now = time(NULL);
+    struct tm local;
+    if (localtime_r(&now, &local) == NULL)
+        return -1;
+
+    char stamp[32];
+    if (strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local) == 0)
+        return -1;
+
+    for (int suffix = 0; suffix < 100; ++suffix) {
+        if (suffix == 0) {
+            snprintf(recorder->path, sizeof(recorder->path),
+                     "%s/trip_%s.csv", dir, stamp);
+        } else {
+            snprintf(recorder->path, sizeof(recorder->path),
+                     "%s/trip_%s_%d.csv", dir, stamp, suffix);
+        }
+        if (access(recorder->path, F_OK) != 0)
+            break;
+    }
+
+    recorder->file = fopen(recorder->path, "w");
+    if (!recorder->file)
+        return -1;
+    if (write_header(recorder) != 0)
+        return -1;
+
+    recorder->recording = 1;
+    return 0;
+}
+
 int trip_recorder_open(TripRecorder *recorder, const char *dir)
 {
     if (!recorder || !dir)
@@ -119,7 +172,7 @@ int trip_recorder_open(TripRecorder *recorder, const char *dir)
 
     /*
      * 续写目录中字典序最新的 trip_*.csv。
-     * 这样重启后距离/点数不会归零；要开始新行程由调用方选择新目录或后续显式 rotate。
+     * 这样重启后距离/点数不会归零；要开始新行程调用 start_new。
      */
     if (find_latest_trip(dir, recorder->path, sizeof(recorder->path)) == 0) {
         load_existing_summary(recorder);
@@ -130,34 +183,7 @@ int trip_recorder_open(TripRecorder *recorder, const char *dir)
         return 0;
     }
 
-    const time_t now = time(NULL);
-    struct tm local;
-    if (localtime_r(&now, &local) == NULL)
-        return -1;
-
-    char stamp[32];
-    if (strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local) == 0)
-        return -1;
-
-    const int n = snprintf(recorder->path, sizeof(recorder->path),
-                           "%s/trip_%s.csv", dir, stamp);
-    if (n < 0 || (size_t)n >= sizeof(recorder->path))
-        return -1;
-
-    recorder->file = fopen(recorder->path, "w");
-    if (!recorder->file)
-        return -1;
-
-    if (fprintf(recorder->file,
-                "wall_time,lat,lon,utc_time,utc_ms,fix_quality,satellites,distance_km\n") < 0 ||
-        fflush(recorder->file) != 0) {
-        fclose(recorder->file);
-        recorder->file = NULL;
-        return -1;
-    }
-
-    recorder->recording = 1;
-    return 0;
+    return trip_recorder_start_new(recorder, dir);
 }
 
 int trip_recorder_add(TripRecorder *recorder, const GpsFix *fix)

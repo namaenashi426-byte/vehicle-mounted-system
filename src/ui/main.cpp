@@ -75,6 +75,7 @@ extern "C" {
 #define AUDIO_TEST_FILE  "/opt/vehicle/media/test.wav"
 #define VIDEO_TEST_FILE "/opt/vehicle/media/video_480_12fps.mp4"
 #define VIDEO_DIR        "/opt/vehicle/media"
+#define TRIP_DIR         "/opt/vehicle/data/trips"
 #define BACKLIGHT_BRIGHTNESS "/sys/class/backlight/backlight/brightness"
 #define BACKLIGHT_MAX        "/sys/class/backlight/backlight/max_brightness"
 
@@ -523,7 +524,7 @@ int main(int argc, char *argv[])
     }
 
     TripRecorder trip;
-    if (trip_recorder_open(&trip, "/opt/vehicle/data/trips") != 0)
+    if (trip_recorder_open(&trip, TRIP_DIR) != 0)
         log_warn("trip recorder could not open /opt/vehicle/data/trips", "GPS");
 
     /*
@@ -921,8 +922,19 @@ int main(int argc, char *argv[])
     QVBoxLayout* gpsCardLayout = new QVBoxLayout(gpsCard);
     gpsCardLayout->setContentsMargins(16, 12, 16, 12);
     gpsCardLayout->setSpacing(3);
+    QHBoxLayout* gpsCardHeader = new QHBoxLayout;
     QLabel* gpsCardTitle = new QLabel("GPS / TRIP");
     gpsCardTitle->setObjectName("cardTitle");
+    QPushButton* gpsNewButton = new QPushButton;
+    gpsNewButton->setObjectName("miniStep");
+    gpsNewButton->setIcon(make_media_icon(MediaReplay));
+    gpsNewButton->setIconSize(QSize(15, 15));
+    gpsNewButton->setFixedSize(28, 28);
+    gpsNewButton->setFocusPolicy(Qt::NoFocus);
+    gpsNewButton->setToolTip("End current trip and start a new CSV");
+    gpsCardHeader->addWidget(gpsCardTitle);
+    gpsCardHeader->addStretch();
+    gpsCardHeader->addWidget(gpsNewButton);
     QLabel* gpsFixLabel = new QLabel("NO FIX");
     gpsFixLabel->setObjectName("modeText");
     QLabel* gpsCoordLabel = new QLabel("--");
@@ -933,10 +945,21 @@ int main(int argc, char *argv[])
         .arg(trip_recorder_distance_km(&trip), 0, 'f', 2)
         .arg(trip_recorder_points(&trip)));
     gpsTripLabel->setToolTip(QString::fromLocal8Bit(trip_recorder_path(&trip)));
-    gpsCardLayout->addWidget(gpsCardTitle);
+    gpsCardLayout->addLayout(gpsCardHeader);
     gpsCardLayout->addWidget(gpsFixLabel);
     gpsCardLayout->addWidget(gpsCoordLabel);
     gpsCardLayout->addWidget(gpsTripLabel);
+
+    QObject::connect(gpsNewButton, &QPushButton::clicked, [&]() {
+        trip_recorder_close(&trip);
+        if (trip_recorder_start_new(&trip, TRIP_DIR) != 0) {
+            gpsTripLabel->setText("0.00 km · 0 points · REC ERR");
+            gpsTripLabel->setToolTip("Could not create a new trip CSV");
+            return;
+        }
+        gpsTripLabel->setText("0.00 km · 0 points");
+        gpsTripLabel->setToolTip(QString::fromLocal8Bit(trip_recorder_path(&trip)));
+    });
 
     rightColumn->addWidget(mediaCard, 1);
     rightColumn->addWidget(gpsCard, 0);

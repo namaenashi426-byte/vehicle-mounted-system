@@ -86,6 +86,16 @@ int main(void)
     trip_recorder_close(&resumed);
     CHECK(count_lines(saved_path) == 4);
 
+    TripRecorder fresh;
+    CHECK(trip_recorder_start_new(&fresh, dir) == 0);
+    CHECK(strcmp(trip_recorder_path(&fresh), saved_path) != 0);
+    CHECK(trip_recorder_points(&fresh) == 0);
+    CHECK(trip_recorder_distance_km(&fresh) == 0.0);
+    fix.lat = 39.9342;
+    CHECK(trip_recorder_add(&fresh, &fix) == 1);
+    CHECK(trip_recorder_points(&fresh) == 1);
+    trip_recorder_close(&fresh);
+
     char command[512];
     snprintf(command, sizeof(command), "rm -rf '%s'", dir);
     CHECK(system(command) == 0);
