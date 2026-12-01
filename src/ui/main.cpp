@@ -415,9 +415,11 @@ protected:
         }
         m_pressed = true;
         m_longPress = false;
+        m_longPressCancelled = false;
+        m_ignoreRelease = false;
         m_pressPos = event->pos();
         QTimer::singleShot(650, this, [this]() {
-            if (!m_pressed || m_longPress) return;
+            if (!m_pressed || m_longPress || m_longPressCancelled) return;
             m_longPress = true;
             if (onLongPress) onLongPress();
         });
@@ -426,6 +428,11 @@ protected:
 
     void mouseMoveEvent(QMouseEvent* event) override
     {
+        if (m_pressed) {
+            const QPoint delta = event->pos() - m_pressPos;
+            if (qAbs(delta.x()) > 12 || qAbs(delta.y()) > 12)
+                m_longPressCancelled = true;
+        }
         QWidget::mouseMoveEvent(event);
     }
 
@@ -433,6 +440,11 @@ protected:
     {
         const bool wasPressed = m_pressed;
         m_pressed = false;
+        if (m_ignoreRelease) {
+            m_ignoreRelease = false;
+            event->accept();
+            return;
+        }
         if (!wasPressed || m_multiTouch) {
             event->accept();
             return;
@@ -444,12 +456,15 @@ protected:
         }
         const int dx = event->pos().x() - m_pressPos.x();
         const int dy = event->pos().y() - m_pressPos.y();
-        if (qAbs(dx) >= 40 && qAbs(dx) > qAbs(dy)) {
-            if (onSwipe) onSwipe(dx);
+
+        /* 上下滑优先：只要纵向超过 30px 就按垂直手势处理；
+         * 横向需要 40px 且不能压过纵向主轴。 */
+        if (qAbs(dy) >= 30) {
+            if (onVerticalSwipe) onVerticalSwipe(event->pos().x(), dy);
             return;
         }
-        if (qAbs(dy) >= 40 && qAbs(dy) > qAbs(dx)) {
-            if (onVerticalSwipe) onVerticalSwipe(event->pos().x(), dy);
+        if (qAbs(dx) >= 40) {
+            if (onSwipe) onSwipe(dx);
             return;
         }
 
@@ -464,6 +479,8 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent* event) override
     {
         ++m_tapGeneration;              // 取消刚排队的单击
+        m_ignoreRelease = true;         // 第二次 release 不再排队单击
+        m_longPressCancelled = true;
         if (onDoubleClick) onDoubleClick();
         event->accept();
     }
@@ -472,6 +489,8 @@ private:
     QPoint m_pressPos;
     bool m_pressed = false;
     bool m_longPress = false;
+    bool m_longPressCancelled = false;
+    bool m_ignoreRelease = false;
     bool m_multiTouch = false;
     int m_tapGeneration = 0;
 };
@@ -2428,7 +2447,7 @@ int main(int argc, char *argv[])
         mediaPlayer->setPosition(target);
         fsProgress->setValue(static_cast<int>(target));
         update_video_progress();
-        show_fs_controls();
+        hide_fs_controls();
         QTimer::singleShot(250, &window, [&, wasPlaying]() {
             if (!mediaIsVideo) return;
             if (wasPlaying)
@@ -2441,14 +2460,13 @@ int main(int argc, char *argv[])
     fullscreenVideo->onDoubleClick = [&]() {
         if (!mediaIsVideo) return;
         play_or_pause_video();
-        show_fs_controls();
+        hide_fs_controls();
     };
     fullscreenVideo->onLongPress = [&]() {
         if (!mediaIsVideo || mediaPlayer->state() != QMediaPlayer::PlayingState)
             return;
         mediaPlayer->setPlaybackRate(2.0);
         fsRateLabel->show();
-        show_fs_controls();
     };
     fullscreenVideo->onLongPressEnd = [&]() {
         if (mediaIsVideo)
@@ -2766,9 +2784,11 @@ int main(int argc, char *argv[])
             fsGestureLabel->setText(
                 QString("VOLUME %1%").arg(target));
         }
-        show_fs_controls();
-        fsGestureLabel->show();
-        QTimer::singleShot(1200, fsGestureLabel, [&]() { fsGestureLabel->hide(); });
+        if (fsOverlay->isVisible()) {
+            fsGestureLabel->show();
+            QTimer::singleShot(1200, fsGestureLabel,
+                               [&]() { fsGestureLabel->hide(); });
+        }
     };
 
     QObject::connect(dashVolPlus, &QPushButton::clicked, [&]() { change_volume(5); });
