@@ -379,6 +379,7 @@ public:
     std::function<void()> onLongPress;
     std::function<void()> onLongPressEnd;
     std::function<void(int dx)> onSwipe;
+    std::function<void(int dx)> onHorizontalPreview;
     std::function<void(int x, int dy)> onVerticalSwipe;
     std::function<void(int x, int dy)> onVerticalMove;
     std::function<void(int x)> onVerticalEnd;
@@ -423,6 +424,7 @@ protected:
         m_longPress = false;
         m_longPressCancelled = false;
         m_verticalMoved = false;
+        m_horizontalMoved = false;
         m_verticalReportedDy = 0;
         m_pressPos = event->pos();
         QTimer::singleShot(650, this, [this]() {
@@ -445,8 +447,15 @@ protected:
             if (qAbs(delta.x()) > 12 || qAbs(delta.y()) > 12)
                 m_longPressCancelled = true;
 
-            if (qAbs(delta.y()) >= 20 &&
-                qAbs(delta.y()) >= qAbs(delta.x())) {
+            /* 左右优先，并把阈值放大到 80px；纵向阈值 40px。 */
+            if (qAbs(delta.x()) >= 80) {
+                m_horizontalMoved = true;
+                m_verticalMoved = false;
+                if (onHorizontalPreview)
+                    onHorizontalPreview(delta.x());
+                return;
+            }
+            if (!m_horizontalMoved && qAbs(delta.y()) >= 40) {
                 const int increment = delta.y() - m_verticalReportedDy;
                 if (increment != 0) {
                     m_verticalReportedDy = delta.y();
@@ -475,19 +484,23 @@ protected:
         const int dx = event->pos().x() - m_pressPos.x();
         const int dy = event->pos().y() - m_pressPos.y();
 
+        if (m_horizontalMoved) {
+            if (onSwipe) onSwipe(dx);
+            return;
+        }
         if (m_verticalMoved) {
             if (onVerticalEnd) onVerticalEnd(event->pos().x());
             return;
         }
-        if (qAbs(dy) >= 30) {
+        if (qAbs(dx) >= 80) {
+            m_hasLastTap = false;
+            if (onSwipe) onSwipe(dx);
+            return;
+        }
+        if (qAbs(dy) >= 40) {
             m_hasLastTap = false;
             if (onVerticalMove) onVerticalMove(event->pos().x(), dy);
             if (onVerticalEnd) onVerticalEnd(event->pos().x());
-            return;
-        }
-        if (qAbs(dx) >= 40) {
-            m_hasLastTap = false;
-            if (onSwipe) onSwipe(dx);
             return;
         }
 
@@ -542,6 +555,7 @@ private:
     bool m_longPressCancelled = false;
     bool m_multiTouch = false;
     bool m_verticalMoved = false;
+    bool m_horizontalMoved = false;
     int m_verticalReportedDy = 0;
     bool m_hasLastTap = false;
     int m_tapGeneration = 0;
@@ -2535,7 +2549,27 @@ int main(int argc, char *argv[])
             mediaPlayer->setPlaybackRate(1.0);
         fsRateLabel->hide();
     };
+    auto show_seek_preview = [&](int dx) {
+        if (!mediaIsVideo) return;
+        const qint64 duration = mediaPlayer->duration();
+        if (duration <= 0 || fullscreenVideo->width() <= 0) return;
+        const qint64 delta = duration * dx / fullscreenVideo->width() / 2;
+        const qint64 target = qBound<qint64>(
+            0, mediaPlayer->position() + delta, duration);
+        fsAdjustIndicator->setText(
+            QString("SEEK  %1 / %2")
+                .arg(format_time(target), format_time(duration)));
+        fsAdjustIndicator->move(
+            (fullscreenWindow->width() - fsAdjustIndicator->width()) / 2, 70);
+        fsAdjustIndicator->raise();
+        fsAdjustIndicator->show();
+        fsAdjustTimer->start(1200);
+    };
+    fullscreenVideo->onHorizontalPreview = [&](int dx) {
+        show_seek_preview(dx);
+    };
     fullscreenVideo->onSwipe = [&](int dx) {
+        show_seek_preview(dx);
         seek_video_relative(dx);
     };
 
