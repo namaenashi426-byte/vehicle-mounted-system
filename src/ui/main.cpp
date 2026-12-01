@@ -380,6 +380,10 @@ public:
     std::function<void()> onLongPressEnd;
     std::function<void(int dx)> onSwipe;
     std::function<void(int x, int dy)> onVerticalSwipe;
+    std::function<void(int x, int dy)> onVerticalMove;
+    std::function<void(int x)> onVerticalEnd;
+    std::function<bool()> controlsVisible;
+    std::function<void()> onHideControls;
 
 protected:
     bool event(QEvent* event) override
@@ -418,6 +422,8 @@ protected:
         m_pressed = true;
         m_longPress = false;
         m_longPressCancelled = false;
+        m_verticalMoved = false;
+        m_verticalReportedDy = 0;
         m_pressPos = event->pos();
         QTimer::singleShot(650, this, [this]() {
             if (!m_pressed || m_longPress || m_longPressCancelled) return;
@@ -430,10 +436,25 @@ protected:
 
     void mouseMoveEvent(QMouseEvent* event) override
     {
+        if (m_multiTouch) {
+            event->accept();
+            return;
+        }
         if (m_pressed) {
             const QPoint delta = event->pos() - m_pressPos;
             if (qAbs(delta.x()) > 12 || qAbs(delta.y()) > 12)
                 m_longPressCancelled = true;
+
+            if (qAbs(delta.y()) >= 20 &&
+                qAbs(delta.y()) >= qAbs(delta.x())) {
+                const int increment = delta.y() - m_verticalReportedDy;
+                if (increment != 0) {
+                    m_verticalReportedDy = delta.y();
+                    m_verticalMoved = true;
+                    if (onVerticalMove)
+                        onVerticalMove(event->pos().x(), increment);
+                }
+            }
         }
         QWidget::mouseMoveEvent(event);
     }
@@ -454,11 +475,14 @@ protected:
         const int dx = event->pos().x() - m_pressPos.x();
         const int dy = event->pos().y() - m_pressPos.y();
 
-        /* 上下滑优先：只要纵向超过 30px 就按垂直手势处理；
-         * 横向需要 40px 且不能压过纵向主轴。 */
+        if (m_verticalMoved) {
+            if (onVerticalEnd) onVerticalEnd(event->pos().x());
+            return;
+        }
         if (qAbs(dy) >= 30) {
             m_hasLastTap = false;
-            if (onVerticalSwipe) onVerticalSwipe(event->pos().x(), dy);
+            if (onVerticalMove) onVerticalMove(event->pos().x(), dy);
+            if (onVerticalEnd) onVerticalEnd(event->pos().x());
             return;
         }
         if (qAbs(dx) >= 40) {
@@ -487,6 +511,14 @@ protected:
         m_hasLastTap = true;
         m_lastTapPos = event->pos();
         m_lastTapTimer.start();
+
+        /* 控制条已显示时，单击立即收起，不再等双击窗口。 */
+        if (controlsVisible && controlsVisible()) {
+            ++m_tapGeneration;
+            if (onHideControls) onHideControls();
+            return;
+        }
+
         const int generation = ++m_tapGeneration;
         QTimer::singleShot(doubleClickMs + 20, this, [this, generation]() {
             if (generation == m_tapGeneration && onClick)
@@ -509,6 +541,8 @@ private:
     bool m_longPress = false;
     bool m_longPressCancelled = false;
     bool m_multiTouch = false;
+    bool m_verticalMoved = false;
+    int m_verticalReportedDy = 0;
     bool m_hasLastTap = false;
     int m_tapGeneration = 0;
     QElapsedTimer m_lastTapTimer;
@@ -2381,12 +2415,11 @@ int main(int argc, char *argv[])
         fsControlsTimer.start(3000);
     };
     QObject::connect(&fsControlsTimer, &QTimer::timeout, hide_fs_controls);
-    fullscreenVideo->onClick = [&]() {
-        if (fsOverlay->isVisible())
-            hide_fs_controls();
-        else
-            show_fs_controls();
+    fullscreenVideo->controlsVisible = [&]() {
+        return fsOverlay->isVisible();
     };
+    fullscreenVideo->onHideControls = [&]() { hide_fs_controls(); };
+    fullscreenVideo->onClick = [&]() { show_fs_controls(); };
 
     auto update_video_icons = [&](bool playing) {
         const QIcon icon = make_media_icon(playing ? MediaPause : MediaPlay);
@@ -2798,26 +2831,45 @@ int main(int argc, char *argv[])
             save_volume();
     });
 
-    fullscreenVideo->onVerticalSwipe = [&](int x, int dy) {
-        if (!mediaIsVideo) return;
+    auto adjust_vertical = [&](int x, int dy) {
+        if (!mediaIsVideo || dy == 0) return;
         const int delta = -dy / 5;
         if (x < fullscreenVideo->width() / 2) {
             const int target = qBound(15, app.settings.brightness + delta, 100);
-            apply_brightness(target);
-            fsAdjustIndicator->setText(
-                QString("BRIGHTNESS  %1%").arg(target));
+            if (write_brightness(target)) {
+                app.settings.brightness = target;
+                fsAdjustIndicator->setText(
+                    QString("BRIGHTNESS  %1%").arg(target));
+            }
         } else {
             const int target = qBound(0, app.settings.volume_headphone + delta, 100);
-            if (set_volume_live(target))
-                save_volume();
-            fsAdjustIndicator->setText(
-                QString("VOLUME  %1%").arg(target));
+            if (set_volume_live(target)) {
+                fsAdjustIndicator->setText(
+                    QString("VOLUME  %1%").arg(target));
+            }
         }
         fsAdjustIndicator->move(
             (fullscreenWindow->width() - fsAdjustIndicator->width()) / 2, 70);
         fsAdjustIndicator->raise();
         fsAdjustIndicator->show();
         fsAdjustTimer->start(1200);
+    };
+
+    fullscreenVideo->onVerticalMove = [&](int x, int dy) {
+        adjust_vertical(x, dy);
+    };
+    fullscreenVideo->onVerticalSwipe = [&](int x, int dy) {
+        adjust_vertical(x, dy);
+        if (x < fullscreenVideo->width() / 2)
+            apply_brightness(app.settings.brightness);
+        else
+            save_volume();
+    };
+    fullscreenVideo->onVerticalEnd = [&](int x) {
+        if (x < fullscreenVideo->width() / 2)
+            apply_brightness(app.settings.brightness);
+        else
+            save_volume();
     };
 
     QObject::connect(dashVolPlus, &QPushButton::clicked, [&]() { change_volume(5); });
