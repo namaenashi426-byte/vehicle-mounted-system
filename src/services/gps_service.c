@@ -1,4 +1,5 @@
-/* GPS 数据流：UART -> 按行拼接 -> GGA 解析 -> 队列 -> 主线程。
+/* GPS 数据流：UART -> 按行拼接 -> GGA/RMC 解析与合并 -> 队列 -> 主线程。
+ * RMC 只补日期/速度/航向，定位有效性和卫星/HDOP 仍以 GGA 为准。
  * read 带超时，确保无数据时也能检查退出请求。 */
 #include <services/gps_service.h>
 #include <services/log.h>

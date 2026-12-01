@@ -3,13 +3,14 @@
  *
  * 结构：
  *   QHBoxLayout
- *     ├── 左侧常驻导航栏（HOME / MEDIA / SETTINGS）
+ *     ├── 左侧常驻导航栏（HOME / MEDIA / TRIP / SETTINGS）
  *     └── 右侧主区域
  *           ├── 顶部状态栏（时间、GPS、音量）
  *           └── QStackedWidget
- *                 ├── Dashboard：速度表 + 车辆卡片 + 媒体小卡
+ *                 ├── Dashboard：速度表 + 车辆卡片 + GPS/媒体小卡
  *                 ├── Media：Audio/Video 两个视图
- *                 └── Settings：占位
+ *                 ├── Trip：行程历史/轨迹预览/回放/GPX 导出
+ *                 └── Settings：亮度/单位/音量
  *
  * 阅读顺序：main 初始化/布局 -> 音频状态与播放 -> 视频固定全屏输出 -> aboutToQuit。
  * UI 在主线程，串口读取在 GPS 线程，音频/视频统一交给 QMediaPlayer。
@@ -451,6 +452,14 @@ private:
     QImage m_frame;
 };
 
+/*
+ * 全屏视频手势：
+ * - 单击延迟一个双击窗口后显示控制条；控制条已显示时单击立即收起；
+ * - 双击自行按两次 release 的时间/落点判断，不依赖 Qt 合成事件；
+ * - 左右滑动优先，80px 阈值，拖动中显示 SEEK 预览，松手才 seek；
+ * - 上下滑动 40px，左半屏亮度、右半屏音量，mouseMove 连续生效；
+ * - 短于 120ms 或不足 2 个 move 样本的“拖动”按异常抖动丢弃。
+ */
 class ClickableVideoCanvas : public VideoCanvas
 {
 public:
@@ -464,7 +473,6 @@ public:
     std::function<void()> onLongPressEnd;
     std::function<void(int dx)> onSwipe;
     std::function<void(int dx)> onHorizontalPreview;
-    std::function<void(int x, int dy)> onVerticalSwipe;
     std::function<void(int x, int dy)> onVerticalMove;
     std::function<void(int x)> onVerticalEnd;
     std::function<bool()> controlsVisible;
@@ -2882,7 +2890,8 @@ int main(int argc, char *argv[])
     /*
      * 统一刷新音量显示：
      *   设置失败 -> 各处显示 ERR；保存失败 -> 保留已应用值，另提示 save failed。
-     * 百分比表示目标值，硬件整数刻度可能只能近似表示。
+     * UI 保存 0..100 的感知位置；写 ALSA 前经 volume_raw_percent 做 sqrt 映射，
+     * 界面始终显示百分比，硬件整数刻度只能近似。
      */
     auto sync_volume_ui = [&]() {
         const int volume = app.settings.volume_headphone;
@@ -2998,13 +3007,6 @@ int main(int argc, char *argv[])
 
     fullscreenVideo->onVerticalMove = [&](int x, int dy) {
         adjust_vertical(x, dy);
-    };
-    fullscreenVideo->onVerticalSwipe = [&](int x, int dy) {
-        adjust_vertical(x, dy);
-        if (x < fullscreenVideo->width() / 2)
-            apply_brightness(app.settings.brightness);
-        else
-            save_volume();
     };
     fullscreenVideo->onVerticalEnd = [&](int x) {
         if (x < fullscreenVideo->width() / 2)
