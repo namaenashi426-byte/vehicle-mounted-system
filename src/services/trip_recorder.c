@@ -17,6 +17,46 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+static long long trip_monotonic_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+/* gps_date 是 YYYY-MM-DD；utc_time 是 hhmmss。返回空串表示无可信 GPS 时间。 */
+static void format_gps_time(const char *gps_date, long long utc_time,
+                            int utc_ms, char *out, size_t out_size)
+{
+    out[0] = '\0';
+    if (!gps_date || strlen(gps_date) != 10 || strcmp(gps_date, "-") == 0)
+        return;
+    if (utc_time < 0 || utc_time > 235959)
+        return;
+    const int hour = (int)(utc_time / 10000);
+    const int minute = (int)(utc_time / 100 % 100);
+    const int second = (int)(utc_time % 100);
+    if (utc_ms < 0 || utc_ms > 999)
+        return;
+    snprintf(out, out_size, "%s %02d:%02d:%02d UTC",
+             gps_date, hour, minute, second);
+}
+
+static void format_gps_iso(const char *gps_date, long long utc_time,
+                           char *out, size_t out_size)
+{
+    out[0] = '\0';
+    if (!gps_date || strlen(gps_date) != 10 || strcmp(gps_date, "-") == 0)
+        return;
+    if (utc_time < 0 || utc_time > 235959)
+        return;
+    const int hour = (int)(utc_time / 10000);
+    const int minute = (int)(utc_time / 100 % 100);
+    const int second = (int)(utc_time % 100);
+    snprintf(out, out_size, "%sT%02d:%02d:%02dZ",
+             gps_date, hour, minute, second);
+}
+
 double trip_recorder_haversine_km(double lat1, double lon1,
                                   double lat2, double lon2)
 {
@@ -112,7 +152,7 @@ static void load_existing_summary(TripRecorder *recorder)
 static int write_header(TripRecorder *recorder)
 {
     if (fprintf(recorder->file,
-                "wall_time,lat,lon,utc_time,utc_ms,fix_quality,satellites,distance_km,gps_date,speed_kmh\n") < 0 ||
+                "wall_time,lat,lon,utc_time,utc_ms,fix_quality,satellites,distance_km,gps_date,speed_kmh,segment\n") < 0 ||
         fflush(recorder->file) != 0) {
         fclose(recorder->file);
         recorder->file = NULL;
@@ -180,6 +220,9 @@ int trip_recorder_open(TripRecorder *recorder, const char *dir)
         if (!recorder->file)
             return -1;
         recorder->recording = 1;
+        recorder->segment = 1;
+        recorder->segment_started = 1;
+        recorder->last_add_ms = trip_monotonic_ms();
         return 0;
     }
 
@@ -190,18 +233,41 @@ int trip_recorder_add(TripRecorder *recorder, const GpsFix *fix)
 {
     if (!recorder || !fix || !recorder->recording || !recorder->file)
         return -1;
-    if (!fix->valid || fix->fix_quality <= 0)
+    if (!fix->valid || fix->fix_quality <= 0 ||
+        fix->satellites < 4 ||
+        (fix->hdop > 5.0 && fix->hdop > 0.0) ||
+        fix->lat < -90.0 || fix->lat > 90.0 ||
+        fix->lon < -180.0 || fix->lon > 180.0) {
+        /* 定位失效/质量差：结束当前 segment，下一次有效点重新起段。 */
+        recorder->segment_started = 0;
+        recorder->has_last = 0;
         return 0;
-    if (fix->lat < -90.0 || fix->lat > 90.0 ||
-        fix->lon < -180.0 || fix->lon > 180.0)
-        return 0;
+    }
+
+    const long long now_ms = trip_monotonic_ms();
+    if (!recorder->segment_started) {
+        ++recorder->segment;
+        recorder->segment_started = 1;
+        recorder->has_last = 0;
+    } else if (recorder->last_add_ms > 0 &&
+               now_ms - recorder->last_add_ms > 3000) {
+        ++recorder->segment;
+        recorder->has_last = 0;
+    }
 
     double delta = 0.0;
     if (recorder->has_last) {
         delta = trip_recorder_haversine_km(
             recorder->last_lat, recorder->last_lon, fix->lat, fix->lon);
-        if (delta < TRIP_MIN_MOVE_KM)
+        if (delta > 2.0) {
+            /* 1 秒级更新下 2km 跳跃不可信：断段，不把直线当轨迹。 */
+            ++recorder->segment;
+            recorder->has_last = 0;
+            delta = 0.0;
+        } else if (delta < TRIP_MIN_MOVE_KM) {
+            recorder->last_add_ms = now_ms;
             return 0;
+        }
     }
 
     const time_t now = time(NULL);
@@ -215,10 +281,11 @@ int trip_recorder_add(TripRecorder *recorder, const GpsFix *fix)
         snprintf(gps_date, sizeof(gps_date), "%04d-%02d-%02d",
                  fix->year, fix->month, fix->day);
 
-    if (fprintf(recorder->file, "%s,%.7f,%.7f,%lld,%d,%d,%d,%.6f,%s,%.3f\n",
+    if (fprintf(recorder->file, "%s,%.7f,%.7f,%lld,%d,%d,%d,%.6f,%s,%.3f,%d\n",
                 wall, fix->lat, fix->lon, fix->utc_time,
                 fix->utc_millisecond, fix->fix_quality, fix->satellites,
-                recorder->distance_km + delta, gps_date, fix->speed_kmh) < 0 ||
+                recorder->distance_km + delta, gps_date, fix->speed_kmh,
+                recorder->segment) < 0 ||
         fflush(recorder->file) != 0) {
         recorder->recording = 0;
         return -1;
@@ -228,6 +295,7 @@ int trip_recorder_add(TripRecorder *recorder, const GpsFix *fix)
     recorder->last_lat = fix->lat;
     recorder->last_lon = fix->lon;
     recorder->has_last = 1;
+    recorder->last_add_ms = now_ms;
     ++recorder->points;
     return 1;
 }
@@ -258,6 +326,7 @@ int trip_recorder_read_summary(const char *path, TripSummary *summary)
         return -1;
     }
 
+    int last_segment = -1;
     while (fgets(line, sizeof(line), file) != NULL) {
         char wall[TRIP_TIME_LEN];
         double lat = 0.0;
@@ -267,14 +336,29 @@ int trip_recorder_read_summary(const char *path, TripSummary *summary)
         int quality = 0;
         int satellites = 0;
         double distance = 0.0;
-        if (sscanf(line, "%31[^,],%lf,%lf,%lld,%d,%d,%d,%lf",
-                   wall, &lat, &lon, &utc, &ms, &quality,
-                   &satellites, &distance) != 8)
+        char gps_date[16] = "-";
+        double speed = 0.0;
+        int segment = 1;
+        const int parsed = sscanf(
+            line, "%31[^,],%lf,%lf,%lld,%d,%d,%d,%lf,%15[^,],%lf,%d",
+            wall, &lat, &lon, &utc, &ms, &quality,
+            &satellites, &distance, gps_date, &speed, &segment);
+        if (parsed < 8)
             continue;
-        if (summary->points == 0)
+
+        char gps_time[TRIP_TIME_LEN];
+        format_gps_time(gps_date, utc, ms, gps_time, sizeof(gps_time));
+        if (summary->points == 0) {
             snprintf(summary->first_wall, sizeof(summary->first_wall), "%s", wall);
+            snprintf(summary->first_gps, sizeof(summary->first_gps), "%s", gps_time);
+        }
         snprintf(summary->last_wall, sizeof(summary->last_wall), "%s", wall);
+        snprintf(summary->last_gps, sizeof(summary->last_gps), "%s", gps_time);
         summary->distance_km = distance;
+        if (segment != last_segment) {
+            ++summary->segments;
+            last_segment = segment;
+        }
         ++summary->points;
     }
     fclose(file);
@@ -353,15 +437,32 @@ int trip_recorder_export_gpx(const char *csv_path, const char *gpx_path)
         int quality = 0;
         int satellites = 0;
         double distance = 0.0;
-        if (sscanf(line, "%31[^,],%lf,%lf,%lld,%d,%d,%d,%lf",
-                   wall, &lat, &lon, &utc, &ms, &quality,
-                   &satellites, &distance) != 8)
+        char gps_date[16] = "-";
+        double speed = 0.0;
+        int segment = 1;
+        const int parsed = sscanf(
+            line, "%31[^,],%lf,%lf,%lld,%d,%d,%d,%lf,%15[^,],%lf,%d",
+            wall, &lat, &lon, &utc, &ms, &quality,
+            &satellites, &distance, gps_date, &speed, &segment);
+        if (parsed < 8)
             continue;
-        if (fprintf(gpx, "<trkpt lat=\"%.7f\" lon=\"%.7f\"></trkpt>\n",
-                    lat, lon) < 0) {
-            fclose(csv);
-            fclose(gpx);
-            return -1;
+        char iso[TRIP_TIME_LEN];
+        format_gps_iso(gps_date, utc, iso, sizeof(iso));
+        if (iso[0] != '\0') {
+            if (fprintf(gpx,
+                        "<trkpt lat=\"%.7f\" lon=\"%.7f\"><time>%s</time></trkpt>\n",
+                        lat, lon, iso) < 0) {
+                fclose(csv);
+                fclose(gpx);
+                return -1;
+            }
+        } else {
+            if (fprintf(gpx, "<trkpt lat=\"%.7f\" lon=\"%.7f\"></trkpt>\n",
+                        lat, lon) < 0) {
+                fclose(csv);
+                fclose(gpx);
+                return -1;
+            }
         }
         ++count;
     }

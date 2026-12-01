@@ -279,6 +279,19 @@ static int parse_gga_fields(const char *sentence, GpsFix *out)
             }
             out->satellites = (int)satellites;
         }
+
+        if(i == 8) {
+            if (buffer[0] != '\0') {
+                errno = 0;
+                out->hdop = strtod(buffer, &fail);
+                if (errno == ERANGE || fail == buffer || *fail != '\0' ||
+                    !isfinite(out->hdop) || out->hdop < 0) {
+                    out->valid = 0;
+                    free(my_sentence);
+                    return -1;
+                }
+            }
+        }
     }
 
     /*报文段数不应小于7*/

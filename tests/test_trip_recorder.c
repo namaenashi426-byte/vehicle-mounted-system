@@ -96,6 +96,26 @@ int main(void)
     CHECK(trip_recorder_points(&fresh) == 1);
     trip_recorder_close(&fresh);
 
+    TripRecorder quality;
+    CHECK(trip_recorder_start_new(&quality, dir) == 0);
+    fix.valid = 1;
+    fix.satellites = 8;
+    fix.lat = 39.9042;
+    fix.lon = 116.4074;
+    CHECK(trip_recorder_add(&quality, &fix) == 1);
+    fix.satellites = 2;
+    CHECK(trip_recorder_add(&quality, &fix) == 0);
+    fix.satellites = 8;
+    fix.lat = 39.9242;   /* 约 2.2km 跳变，应断段且不累计 */
+    CHECK(trip_recorder_add(&quality, &fix) == 1);
+    CHECK(trip_recorder_points(&quality) == 2);
+    CHECK(trip_recorder_distance_km(&quality) < 0.001);
+    const char *quality_path = trip_recorder_path(&quality);
+    trip_recorder_close(&quality);
+    TripSummary quality_summary;
+    CHECK(trip_recorder_read_summary(quality_path, &quality_summary) == 0);
+    CHECK(quality_summary.segments >= 2);
+
     TripSummary summary;
     CHECK(trip_recorder_read_summary(saved_path, &summary) == 0);
     CHECK(summary.points == 3);

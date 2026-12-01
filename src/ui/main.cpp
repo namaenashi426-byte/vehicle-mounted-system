@@ -1066,6 +1066,30 @@ int main(int argc, char *argv[])
     gpsCardLayout->addWidget(gpsTripLabel);
 
     QObject::connect(gpsNewButton, &QPushButton::clicked, [&]() {
+        static bool confirmNewTrip = false;
+        static QTimer* confirmTimer = nullptr;
+        if (!confirmTimer) {
+            confirmTimer = new QTimer(gpsNewButton);
+            confirmTimer->setSingleShot(true);
+            confirmTimer->setInterval(2500);
+            QObject::connect(confirmTimer, &QTimer::timeout, [&]() {
+                confirmNewTrip = false;
+                gpsNewButton->setIcon(make_media_icon(MediaReplay));
+                gpsNewButton->setToolTip("End current trip and start a new CSV");
+            });
+        }
+        if (!confirmNewTrip) {
+            confirmNewTrip = true;
+            gpsNewButton->setIcon(make_media_icon(MediaClose));
+            gpsNewButton->setToolTip("Tap again to start a new trip");
+            confirmTimer->start();
+            return;
+        }
+        confirmNewTrip = false;
+        confirmTimer->stop();
+        gpsNewButton->setIcon(make_media_icon(MediaReplay));
+        gpsNewButton->setToolTip("End current trip and start a new CSV");
+
         trip_recorder_close(&trip);
         if (trip_recorder_start_new(&trip, TRIP_DIR) != 0) {
             gpsTripLabel->setText("0.00 km · 0 points · REC ERR");
@@ -1695,13 +1719,19 @@ int main(int argc, char *argv[])
             tripExportStatus->clear();
             return;
         }
-        tripPointsValue->setText(QString("%1 points").arg(summary.points));
+        tripPointsValue->setText(
+            QString("%1 points · %2 segments")
+                .arg(summary.points).arg(summary.segments));
         tripDistanceValue->setText(
             QString("%1 km").arg(summary.distance_km, 0, 'f', 2));
-        tripStartValue->setText(QString("START %1").arg(
-            summary.points > 0 ? QString(summary.first_wall) : "--"));
-        tripEndValue->setText(QString("END %1").arg(
-            summary.points > 0 ? QString(summary.last_wall) : "--"));
+        tripStartValue->setText(
+            summary.points > 0 && summary.first_gps[0] != '\0'
+                ? QString("START %1").arg(summary.first_gps)
+                : "START TIME UNKNOWN");
+        tripEndValue->setText(
+            summary.points > 0 && summary.last_gps[0] != '\0'
+                ? QString("END %1").arg(summary.last_gps)
+                : "END TIME UNKNOWN");
 
         QVector<TripPoint> points(qMax(1, summary.points));
         const int count = trip_recorder_load_points(
@@ -2022,6 +2052,9 @@ int main(int argc, char *argv[])
         coolantValue->setText(
             QString::number(app.vehicle_data.coolant_c, 'f', 1) + "°C");
 
+        if (app.gps_updated)
+            trip_recorder_add(&trip, &app.fix);
+
         if (app.fix.valid) {
             gpsChip->setText("GPS · FIX");
             QString fixText = QString("FIX · %1 SAT").arg(app.fix.satellites);
@@ -2038,10 +2071,6 @@ int main(int argc, char *argv[])
                 QString("%1, %2")
                     .arg(app.fix.lat, 0, 'f', 5)
                     .arg(app.fix.lon, 0, 'f', 5));
-
-            if (app.gps_updated) {
-                trip_recorder_add(&trip, &app.fix);
-            }
         } else {
             gpsChip->setText("GPS · NO FIX");
             gpsFixLabel->setText("NO FIX");
@@ -2277,6 +2306,7 @@ int main(int argc, char *argv[])
     /* 离开 Media：音乐继续；视频停止。 */
     QObject::connect(pages, &QStackedWidget::currentChanged, [&](int index) {
         if (index != 1 && mediaIsVideo) stop_video();
+        if (index == 3) refresh_trip_list();
     });
 
     auto switch_media_mode = [&](bool video) {

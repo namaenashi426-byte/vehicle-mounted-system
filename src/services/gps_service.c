@@ -8,6 +8,14 @@
 #include <unistd.h>
 #include <termios.h>
 #include <errno.h>
+#include <time.h>
+
+static long long monotonic_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
 
 /* GPS 线程入口：arg 借用服务对象，线程返回前对象必须一直有效。 */
 static void* gps_thread(void* arg)
@@ -22,6 +30,7 @@ static void* gps_thread(void* arg)
     GpsRmc last_rmc;       // RMC 提供日期/速度，GGA 提供质量/卫星
     memset(&last_rmc, 0, sizeof(last_rmc));
     int have_rmc = 0;
+    long long last_rmc_ms = 0;
     while(1)
     {
         /* 只在复制 running 时持锁；先解锁再检查退出，避免带锁 break。 */
@@ -93,6 +102,7 @@ static void* gps_thread(void* arg)
                     if (nmea_parse_rmc(line, &rmc) == 0) {
                         last_rmc = rmc;
                         have_rmc = 1;
+                        last_rmc_ms = monotonic_ms();
                     }
                 } else if (strchr(line, '*') !=NULL &&
                            strncmp(line + 3, "GGA", 3) == 0)
@@ -104,7 +114,8 @@ static void* gps_thread(void* arg)
                     else {
                         /* GGA 没有日期/速度；若同一轮已有有效 RMC，合并进去。
                          * 不改变 GGA 的定位有效性，RMC 只补日期和速度。 */
-                        if (have_rmc && last_rmc.valid) {
+                        if (have_rmc && last_rmc.valid &&
+                            monotonic_ms() - last_rmc_ms <= 3000) {
                             fix.has_date = 1;
                             fix.year = last_rmc.year;
                             fix.month = last_rmc.month;

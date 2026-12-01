@@ -19,6 +19,9 @@ typedef struct {
     int points;
     int recording;
     int has_last;
+    int segment;
+    int segment_started;
+    long long last_add_ms;
     double last_lat;
     double last_lon;
 } TripRecorder;
@@ -30,6 +33,9 @@ typedef struct {
     double distance_km;
     char first_wall[TRIP_TIME_LEN];
     char last_wall[TRIP_TIME_LEN];
+    char first_gps[TRIP_TIME_LEN];
+    char last_gps[TRIP_TIME_LEN];
+    int segments;
 } TripSummary;
 
 typedef struct {

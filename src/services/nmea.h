@@ -11,6 +11,7 @@ typedef struct {
     double lon;          // 十进制经度，东正西负，范围 -180..180
     int fix_quality;     // 定位质量：0 无效，1 GPS，2 DGPS...
     int satellites;      // 卫星数
+    double hdop;         // 水平精度因子；空字段按 0 处理
     int has_date;        // 是否从 RMC 合并到日期
     int year;            // 2000+yy
     int month;           // 1..12
