@@ -10,10 +10,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)  # 必须使用指定编译标准
 find_package(Threads REQUIRED)       # 查找线程库
 find_package(Qt5 COMPONENTS Widgets Multimedia REQUIRED)  # 查找 Qt5 相关组件库
 find_package(ALSA REQUIRED)          # 查找 ALSA 库
-find_library(MATH_LIBRARY NAMES m)   # libm 没有标准 FindM 模块，手动查找
-if(NOT MATH_LIBRARY)
-    message(FATAL_ERROR "libm not found")
-endif()
 
 # 将源码文件制作为静态库
 add_library(vehicle_core STATIC
@@ -37,8 +33,7 @@ target_include_directories(vehicle_core PUBLIC
 target_link_libraries(vehicle_core PUBLIC
     Threads::Threads
     asound
-    # trip_recorder 的 haversine 使用 sin/cos/sqrt/atan2，需要 libm。
-    ${MATH_LIBRARY}
+    m                     # 数学库
 )
 
 # C 可执行文件
