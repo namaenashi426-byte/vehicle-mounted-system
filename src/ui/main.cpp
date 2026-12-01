@@ -1102,8 +1102,14 @@ int main(int argc, char *argv[])
     QWidget* fsOverlay = new QWidget(fullscreenWindow);
     fsOverlay->setObjectName("fsOverlay");
     fsOverlay->hide();
-    QHBoxLayout* fullscreenControls = new QHBoxLayout(fsOverlay);
-    fullscreenControls->setContentsMargins(14, 10, 14, 10);
+    QVBoxLayout* fsOverlayLayout = new QVBoxLayout(fsOverlay);
+    fsOverlayLayout->setContentsMargins(14, 8, 14, 10);
+    fsOverlayLayout->setSpacing(4);
+    QLabel* fsFileName = new QLabel(QFileInfo(currentVideoPath).fileName());
+    fsFileName->setObjectName("fsFileName");
+    fsFileName->setStyleSheet("color: #eef6fc; font-size: 14px; font-weight: 600;");
+    QHBoxLayout* fullscreenControls = new QHBoxLayout;
+    fullscreenControls->setContentsMargins(0, 0, 0, 0);
     fullscreenControls->setSpacing(10);
     QPushButton* fsPrevButton = new QPushButton;
     QPushButton* fsPlayButton = new QPushButton;
@@ -1146,6 +1152,8 @@ int main(int argc, char *argv[])
     fullscreenControls->addWidget(fsProgress, 1);
     fullscreenControls->addWidget(fsTime);
     fullscreenControls->addWidget(fsExitButton);
+    fsOverlayLayout->addWidget(fsFileName);
+    fsOverlayLayout->addLayout(fullscreenControls);
     fullscreenWindow->hide();
 
     QPushButton* videoPrevButton = new QPushButton;
@@ -1525,7 +1533,7 @@ int main(int argc, char *argv[])
     };
     auto show_fs_controls = [&]() {
         if (!videoFullscreen) return;
-        const int h = 88;
+        const int h = 120;
         fsOverlay->setGeometry(0, fullscreenWindow->height() - h,
                                fullscreenWindow->width(), h);
         fsOverlay->raise();
@@ -1570,6 +1578,7 @@ int main(int argc, char *argv[])
     auto begin_video_playback = [&]() {
         mediaIsVideo = true;
         videoSeeking = false;
+        fsFileName->setText(QFileInfo(currentVideoPath).fileName());
         load_video_media();
         videoFullscreen = true;
         fullscreenVideo->clearFrame();
@@ -1608,6 +1617,7 @@ int main(int argc, char *argv[])
 
     auto switch_video = [&](int step) {
         if (videoList->count() <= 1) return;
+        const bool wasVideo = mediaIsVideo;
         int row = videoList->currentRow() + step;
         if (row < 0) row = videoList->count() - 1;
         if (row >= videoList->count()) row = 0;
@@ -1616,8 +1626,10 @@ int main(int argc, char *argv[])
         const QListWidgetItem* item = videoList->currentItem();
         if (!item) return;
         currentVideoPath = item->data(Qt::UserRole).toString();
+        fsFileName->setText(QFileInfo(currentVideoPath).fileName());
 
-        if (mediaIsVideo) {
+        /* 列表选中信号会先 stop_video；这里用切换前的状态决定是否重新进全屏。 */
+        if (wasVideo) {
             begin_video_playback();
             show_fs_controls();
         }
@@ -1660,6 +1672,7 @@ int main(int argc, char *argv[])
         currentVideoPath = item->data(Qt::UserRole).toString();
         videoFileLabel->setText(QFileInfo(currentVideoPath).fileName());
         videoPoster->setText(QFileInfo(currentVideoPath).fileName());
+        fsFileName->setText(QFileInfo(currentVideoPath).fileName());
     });
 
     videoFileLabel->setText(QFileInfo(currentVideoPath).fileName());
