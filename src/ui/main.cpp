@@ -1330,6 +1330,22 @@ int main(int argc, char *argv[])
         trackList->setCurrentRow(currentTrack);
     };
 
+    QTimer audio_start_watchdog;
+    audio_start_watchdog.setSingleShot(true);
+    QObject::connect(&audio_start_watchdog, &QTimer::timeout, [&]() {
+        if (global_audio_state != AudioStarting) return;
+        if (mediaPlayer->state() == QMediaPlayer::PlayingState) {
+            global_audio_state = AudioPlaying;
+            set_play_icon(true);
+            set_audio_status("Playing");
+        } else {
+            /* stop/setMedia 的状态信号丢失时，不能让界面永远卡在 Starting。 */
+            global_audio_state = AudioIdle;
+            set_play_icon(false);
+            set_audio_status("Stopped");
+        }
+    });
+
     /* 先设置状态，再异步加载；QMediaPlayer 的 stateChanged 负责确认结果。 */
     auto start_current_track = [&]() {
         if (shuttingDown) return;
@@ -1340,6 +1356,7 @@ int main(int argc, char *argv[])
         set_play_icon(true);
         update_track_ui();
         set_audio_status("Starting");
+        audio_start_watchdog.start(2500);
         mediaPlayer->stop();
         mediaPlayer->setMedia(QMediaContent(QUrl::fromLocalFile(playlist.at(currentTrack).path)));
         mediaPlayer->play();
@@ -1665,16 +1682,19 @@ int main(int argc, char *argv[])
         }
 
         if (state == QMediaPlayer::PlayingState) {
+            audio_start_watchdog.stop();
             global_audio_state = AudioPlaying;
             set_play_icon(true);
             audioProgress->setEnabled(true);
             set_audio_status("Playing");
         } else if (state == QMediaPlayer::PausedState) {
+            audio_start_watchdog.stop();
             global_audio_state = AudioPaused;
             set_play_icon(false);
             audioProgress->setEnabled(false);
             set_audio_status("Paused");
         } else if (state == QMediaPlayer::StoppedState) {
+            audio_start_watchdog.stop();
             if (global_audio_state != AudioError) {
                 global_audio_state = AudioIdle;
                 set_play_icon(false);
@@ -1694,11 +1714,22 @@ int main(int argc, char *argv[])
         }
 
         if (repeatMode == AUDIO_REPEAT_ONE) {
-            mediaPlayer->setPosition(0);
-            mediaPlayer->play();
+            global_audio_state = AudioStarting;
+            set_play_icon(true);
+            set_audio_status("Starting");
+            audio_start_watchdog.start(2500);
+            QTimer::singleShot(0, &window, [&]() {
+                if (mediaIsVideo || shuttingDown) return;
+                mediaPlayer->setPosition(0);
+                mediaPlayer->play();
+            });
         } else if (repeatMode == AUDIO_REPEAT_ALL) {
-            currentTrack = (currentTrack + 1) % playlist.size();
-            start_current_track();
+            /* 不在 mediaStatusChanged 信号栈内直接 setMedia，避免状态信号丢失。 */
+            QTimer::singleShot(0, &window, [&]() {
+                if (mediaIsVideo || shuttingDown) return;
+                currentTrack = (currentTrack + 1) % playlist.size();
+                start_current_track();
+            });
         } else {
             global_audio_state = AudioIdle;
             set_play_icon(false);
