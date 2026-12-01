@@ -1415,10 +1415,13 @@ int main(int argc, char *argv[])
     QHBoxLayout* brightnessRow = new QHBoxLayout;
     QSlider* brightnessSlider = new QSlider(Qt::Horizontal);
     brightnessSlider->setObjectName("settingsSlider");
-    brightnessSlider->setRange(0, 100);
-    brightnessSlider->setValue(app.settings.brightness);
+    const int kMinBrightnessPercent = 15;
+    brightnessSlider->setRange(kMinBrightnessPercent, 100);
+    brightnessSlider->setValue(qBound(kMinBrightnessPercent,
+                                      app.settings.brightness, 100));
     brightnessSlider->setFocusPolicy(Qt::NoFocus);
-    QLabel* brightnessValue = new QLabel(QString::number(app.settings.brightness) + "%");
+    QLabel* brightnessValue = new QLabel(
+        QString::number(brightnessSlider->value()) + "%");
     brightnessValue->setObjectName("infoText");
     brightnessRow->addWidget(brightnessSlider, 1);
     brightnessRow->addWidget(brightnessValue);
@@ -1449,12 +1452,21 @@ int main(int argc, char *argv[])
     unitsRow->addWidget(kmhButton);
     unitsRow->addWidget(mphButton);
     unitsRow->addStretch();
+    QLabel* unitsHint = new QLabel(
+        "Speed only; recorded trip distances remain in km.");
+    unitsHint->setObjectName("infoText");
+    unitsHint->setWordWrap(true);
     displayLayout->addWidget(displayEyebrow);
     displayLayout->addWidget(brightnessTitle);
     displayLayout->addLayout(brightnessRow);
+    QLabel* brightnessHint = new QLabel(
+        QString("Minimum %1% keeps the backlight on.").arg(kMinBrightnessPercent));
+    brightnessHint->setObjectName("infoText");
+    displayLayout->addWidget(brightnessHint);
     displayLayout->addSpacing(6);
     displayLayout->addWidget(unitsTitle);
     displayLayout->addLayout(unitsRow);
+    displayLayout->addWidget(unitsHint);
     displayLayout->addStretch();
 
     QFrame* audioCard = new QFrame;
@@ -1496,24 +1508,33 @@ int main(int argc, char *argv[])
     settingsLayout->addWidget(settingsStatus);
     settingsLayout->addStretch();
 
-    auto apply_brightness = [&](int percent) {
+    auto write_brightness = [&](int percent) {
         if (backlightMax <= 0) {
             settingsStatus->setText("Backlight interface not found; brightness not applied.");
-            return;
+            return false;
         }
-        const int raw = qRound(percent * backlightMax / 100.0);
+        percent = qBound(kMinBrightnessPercent, percent, 100);
+        /* 最低也要 1 个硬件刻度，绝不用 0 关闭背光。 */
+        const int raw = qMax(1, qRound(percent * backlightMax / 100.0));
         QFile file(BACKLIGHT_BRIGHTNESS);
         if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            settingsStatus->setText("Cannot open backlight; value not saved.");
-            brightnessSlider->setValue(app.settings.brightness);
-            return;
+            settingsStatus->setText("Cannot open backlight.");
+            return false;
         }
         if (file.write(QByteArray::number(raw) + "\n") <= 0) {
-            settingsStatus->setText("Backlight write failed; value not saved.");
-            brightnessSlider->setValue(app.settings.brightness);
+            settingsStatus->setText("Backlight write failed.");
+            return false;
+        }
+        return true;
+    };
+
+    auto apply_brightness = [&](int percent) {
+        percent = qBound(kMinBrightnessPercent, percent, 100);
+        if (!write_brightness(percent)) {
+            brightnessSlider->setValue(qBound(
+                kMinBrightnessPercent, app.settings.brightness, 100));
             return;
         }
-        file.close();
         app.settings.brightness = percent;
         if (settings_save(&app.settings, SETTINGS) != 0) {
             settingsStatus->setText("Brightness applied, but settings save failed.");
@@ -1523,15 +1544,19 @@ int main(int argc, char *argv[])
     };
 
     QObject::connect(brightnessSlider, &QSlider::valueChanged, [&](int value) {
+        value = qBound(kMinBrightnessPercent, value, 100);
         brightnessValue->setText(QString::number(value) + "%");
+        if (write_brightness(value))
+            settingsStatus->setText(
+                QString("Brightness preview: %1% (release to save)").arg(value));
     });
     QObject::connect(brightnessSlider, &QSlider::sliderReleased, [&]() {
         apply_brightness(brightnessSlider->value());
     });
 
-    /* 把配置里的亮度真正应用到背光，避免页面显示 70% 而硬件仍是 100%。 */
+    /* 启动时把配置值应用到背光；只写硬件，不重复保存配置。 */
     if (backlightMax > 0)
-        apply_brightness(app.settings.brightness);
+        write_brightness(app.settings.brightness);
 
     auto set_units = [&](int units) {
         app.settings.units_speed = units;
@@ -2000,8 +2025,14 @@ int main(int argc, char *argv[])
         if (app.fix.valid) {
             gpsChip->setText("GPS · FIX");
             QString fixText = QString("FIX · %1 SAT").arg(app.fix.satellites);
-            if (app.fix.has_date)
-                fixText += QString(" · %1 km/h").arg(app.fix.speed_kmh, 0, 'f', 1);
+            if (app.fix.has_date) {
+                const bool imperialSpeed = app.settings.units_speed == 0;
+                const double shownGpsSpeed = imperialSpeed
+                    ? app.fix.speed_kmh * 0.621371 : app.fix.speed_kmh;
+                fixText += QString(" · %1 %2")
+                    .arg(shownGpsSpeed, 0, 'f', 1)
+                    .arg(imperialSpeed ? "mph" : "km/h");
+            }
             gpsFixLabel->setText(fixText);
             gpsCoordLabel->setText(
                 QString("%1, %2")
