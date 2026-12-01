@@ -1239,13 +1239,18 @@ int main(int argc, char *argv[])
     });
 
     auto update_video_progress = [&]() {
-        if (!mediaIsVideo || videoSeeking) return;
+        if (!mediaIsVideo) return;
         const qint64 duration = mediaPlayer->duration();
         const qint64 position = mediaPlayer->position();
-        if (duration > 0) fsProgress->setRange(0, static_cast<int>(duration));
-        if (!fsProgress->isSliderDown())
+        if (duration > 0)
+            fsProgress->setRange(0, static_cast<int>(duration));
+        if (!videoSeeking && !fsProgress->isSliderDown())
             fsProgress->setValue(static_cast<int>(position));
-        fsTime->setText(format_time(position) + " / " + format_time(duration));
+
+        /* 拖动时进度条不在 positionChanged 更新，但时间标签必须实时跟手。 */
+        const qint64 shown = (videoSeeking || fsProgress->isSliderDown())
+            ? fsProgress->value() : position;
+        fsTime->setText(format_time(shown) + " / " + format_time(duration));
     };
     QObject::connect(mediaPlayer, &QMediaPlayer::durationChanged,
                      [&](qint64) { update_video_progress(); });
@@ -1253,6 +1258,10 @@ int main(int argc, char *argv[])
                      [&](qint64) { update_video_progress(); });
     QObject::connect(fsProgress, &QSlider::sliderPressed, [&]() {
         videoSeeking = true;
+        update_video_progress();
+    });
+    QObject::connect(fsProgress, &QSlider::sliderMoved, [&](int) {
+        update_video_progress();
     });
     QObject::connect(fsProgress, &QSlider::sliderReleased, [&]() {
         if (!mediaIsVideo) return;
@@ -1262,6 +1271,7 @@ int main(int argc, char *argv[])
         mediaPlayer->pause();
         mediaPlayer->setPosition(target);
         fsProgress->setValue(static_cast<int>(target));
+        update_video_progress();
         QTimer::singleShot(300, &window, [&, wasPlaying]() {
             if (!mediaIsVideo) return;
             if (wasPlaying)
