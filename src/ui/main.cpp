@@ -55,6 +55,7 @@
 #include <QFont>
 #include <QMouseEvent>
 #include <QTouchEvent>
+#include <QElapsedTimer>
 
 #include <cmath>
 #include <csignal>
@@ -389,6 +390,7 @@ protected:
             QTouchEvent* touch = static_cast<QTouchEvent*>(event);
             if (touch->touchPoints().size() > 1) {
                 m_multiTouch = true;
+                m_hasLastTap = false;
                 m_pressed = false;
                 event->accept();
                 return true;
@@ -416,11 +418,11 @@ protected:
         m_pressed = true;
         m_longPress = false;
         m_longPressCancelled = false;
-        m_ignoreRelease = false;
         m_pressPos = event->pos();
         QTimer::singleShot(650, this, [this]() {
             if (!m_pressed || m_longPress || m_longPressCancelled) return;
             m_longPress = true;
+            m_hasLastTap = false;
             if (onLongPress) onLongPress();
         });
         QWidget::mousePressEvent(event);
@@ -440,11 +442,6 @@ protected:
     {
         const bool wasPressed = m_pressed;
         m_pressed = false;
-        if (m_ignoreRelease) {
-            m_ignoreRelease = false;
-            event->accept();
-            return;
-        }
         if (!wasPressed || m_multiTouch) {
             event->accept();
             return;
@@ -460,17 +457,38 @@ protected:
         /* 上下滑优先：只要纵向超过 30px 就按垂直手势处理；
          * 横向需要 40px 且不能压过纵向主轴。 */
         if (qAbs(dy) >= 30) {
+            m_hasLastTap = false;
             if (onVerticalSwipe) onVerticalSwipe(event->pos().x(), dy);
             return;
         }
         if (qAbs(dx) >= 40) {
+            m_hasLastTap = false;
             if (onSwipe) onSwipe(dx);
             return;
         }
 
-        /* 延迟单击，给双击留出判断窗口。 */
+        /*
+         * 自己判断双击，不只依赖 Qt 的 mouseDoubleClickEvent。
+         * 触摸屏合成的双击事件并不总是稳定；这里用两次 tap 的时间/距离判定，
+         * 同时把单击延迟到双击窗口之后，避免先弹控制条。
+         */
+        const int doubleClickMs = qBound(
+            300, QApplication::doubleClickInterval() + 80, 650);
+        const bool secondTap = m_hasLastTap &&
+            m_lastTapTimer.elapsed() <= doubleClickMs &&
+            (event->pos() - m_lastTapPos).manhattanLength() <= 40;
+        if (secondTap) {
+            m_hasLastTap = false;
+            ++m_tapGeneration;
+            if (onDoubleClick) onDoubleClick();
+            return;
+        }
+
+        m_hasLastTap = true;
+        m_lastTapPos = event->pos();
+        m_lastTapTimer.start();
         const int generation = ++m_tapGeneration;
-        QTimer::singleShot(260, this, [this, generation]() {
+        QTimer::singleShot(doubleClickMs + 20, this, [this, generation]() {
             if (generation == m_tapGeneration && onClick)
                 onClick();
         });
@@ -478,21 +496,22 @@ protected:
 
     void mouseDoubleClickEvent(QMouseEvent* event) override
     {
-        ++m_tapGeneration;              // 取消刚排队的单击
-        m_ignoreRelease = true;         // 第二次 release 不再排队单击
-        m_longPressCancelled = true;
-        if (onDoubleClick) onDoubleClick();
+        /* 双击动作已由第二次 release 自己判定；这里只取消待执行单击，
+         * 避免再触发一次播放/暂停。 */
+        ++m_tapGeneration;
         event->accept();
     }
 
 private:
     QPoint m_pressPos;
+    QPoint m_lastTapPos;
     bool m_pressed = false;
     bool m_longPress = false;
     bool m_longPressCancelled = false;
-    bool m_ignoreRelease = false;
     bool m_multiTouch = false;
+    bool m_hasLastTap = false;
     int m_tapGeneration = 0;
+    QElapsedTimer m_lastTapTimer;
 };
 
 /* QSlider 默认点击沟槽只做 pageStep；这里点击任意位置直接跳到对应值。 */
@@ -1481,14 +1500,8 @@ int main(int argc, char *argv[])
         "color: #04121f; background: #5ce1a4; border-radius: 8px;"
         "padding: 2px 8px; font-weight: 700;");
     fsRateLabel->hide();
-    QLabel* fsGestureLabel = new QLabel;
-    fsGestureLabel->setStyleSheet(
-        "color: #04121f; background: #eef6fc; border-radius: 8px;"
-        "padding: 2px 8px; font-weight: 700;");
-    fsGestureLabel->hide();
     QHBoxLayout* fsHeaderRow = new QHBoxLayout;
     fsHeaderRow->addWidget(fsFileName);
-    fsHeaderRow->addWidget(fsGestureLabel);
     fsHeaderRow->addStretch();
     fsHeaderRow->addWidget(fsRateLabel);
     QHBoxLayout* fullscreenControls = new QHBoxLayout;
@@ -1537,6 +1550,18 @@ int main(int argc, char *argv[])
     fullscreenControls->addWidget(fsExitButton);
     fsOverlayLayout->addLayout(fsHeaderRow);
     fsOverlayLayout->addLayout(fullscreenControls);
+
+    QLabel* fsAdjustIndicator = new QLabel(fullscreenWindow);
+    fsAdjustIndicator->setStyleSheet(
+        "color: #eef6fc; background: rgba(10, 20, 30, 220);"
+        "border: 1px solid #3a566e; border-radius: 12px;"
+        "font-size: 18px; font-weight: 600;");
+    fsAdjustIndicator->setAlignment(Qt::AlignCenter);
+    fsAdjustIndicator->setFixedSize(260, 56);
+    fsAdjustIndicator->hide();
+    QTimer* fsAdjustTimer = new QTimer(fullscreenWindow);
+    fsAdjustTimer->setSingleShot(true);
+    QObject::connect(fsAdjustTimer, &QTimer::timeout, fsAdjustIndicator, &QWidget::hide);
     fullscreenWindow->hide();
 
     QPushButton* videoPrevButton = new QPushButton;
@@ -2381,6 +2406,8 @@ int main(int argc, char *argv[])
         videoFullscreen = false;
         mediaPlayer->setPlaybackRate(1.0);
         fsRateLabel->hide();
+        fsAdjustIndicator->hide();
+        fsAdjustTimer->stop();
         hide_fs_controls();
         fullscreenWindow->hide();
         fullscreenVideo->clearFrame();
@@ -2397,6 +2424,8 @@ int main(int argc, char *argv[])
         videoSeeking = false;
         mediaPlayer->setPlaybackRate(1.0);
         fsRateLabel->hide();
+        fsAdjustIndicator->hide();
+        fsAdjustTimer->stop();
         fsFileName->setText(QFileInfo(currentVideoPath).fileName());
         load_video_media();
         videoFullscreen = true;
@@ -2775,20 +2804,20 @@ int main(int argc, char *argv[])
         if (x < fullscreenVideo->width() / 2) {
             const int target = qBound(15, app.settings.brightness + delta, 100);
             apply_brightness(target);
-            fsGestureLabel->setText(
-                QString("BRIGHTNESS %1%").arg(target));
+            fsAdjustIndicator->setText(
+                QString("BRIGHTNESS  %1%").arg(target));
         } else {
             const int target = qBound(0, app.settings.volume_headphone + delta, 100);
             if (set_volume_live(target))
                 save_volume();
-            fsGestureLabel->setText(
-                QString("VOLUME %1%").arg(target));
+            fsAdjustIndicator->setText(
+                QString("VOLUME  %1%").arg(target));
         }
-        if (fsOverlay->isVisible()) {
-            fsGestureLabel->show();
-            QTimer::singleShot(1200, fsGestureLabel,
-                               [&]() { fsGestureLabel->hide(); });
-        }
+        fsAdjustIndicator->move(
+            (fullscreenWindow->width() - fsAdjustIndicator->width()) / 2, 70);
+        fsAdjustIndicator->raise();
+        fsAdjustIndicator->show();
+        fsAdjustTimer->start(1200);
     };
 
     QObject::connect(dashVolPlus, &QPushButton::clicked, [&]() { change_volume(5); });
