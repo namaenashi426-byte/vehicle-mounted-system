@@ -141,8 +141,8 @@ int main(int argc, char** argv)
             const long long duration = ms - touch_start_ms;
             printf("END  duration=%lldms samples=%d qualified=%d start=(%d,%d) end=(%d,%d) total=(%d,%d)\n",
                    duration, seq, qualified, start_x, start_y,
-                   sample.x, sample.y,
-                   sample.x - start_x, sample.y - start_y);
+                   last_x, last_y,
+                   last_x - start_x, last_y - start_y);
             touching = 0;
             seq = 0;
             qualified = 0;
