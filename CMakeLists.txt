@@ -33,6 +33,7 @@ target_include_directories(vehicle_core PUBLIC
 target_link_libraries(vehicle_core PUBLIC
     Threads::Threads
     asound
+    # trip_recorder 的 haversine 使用 sin/cos/sqrt/atan2，需要 libm。
     m
 )
 
