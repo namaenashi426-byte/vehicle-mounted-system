@@ -60,6 +60,22 @@
 #include <cstring>
 #include <functional>
 
+/* UI 音量 0..100 是感知位置，不是线性振幅。
+ * 用平方根把中间位置抬高，再以 dB 显示，避免 50% 以下几乎听不见。 */
+static int volume_raw_percent(int ui_percent)
+{
+    const double normalized = qBound(0, ui_percent, 100) / 100.0;
+    return qBound(0, qRound(std::sqrt(normalized) * 100.0), 100);
+}
+
+static QString volume_db_text(int ui_percent)
+{
+    if (ui_percent <= 0)
+        return "MUTE";
+    const double db = 10.0 * std::log10(qBound(0, ui_percent, 100) / 100.0);
+    return QString::number(db, 'f', 1) + " dB";
+}
+
 extern "C" {
     #include <app/app.h>
     #include <services/audio_mixer.h>
@@ -362,13 +378,104 @@ class ClickableVideoCanvas : public VideoCanvas
 public:
     explicit ClickableVideoCanvas(QWidget* parent = nullptr) : VideoCanvas(parent) {}
     std::function<void()> onClick;
+    std::function<void()> onDoubleClick;
+    std::function<void()> onLongPress;
+    std::function<void()> onLongPressEnd;
+    std::function<void(int dx)> onSwipe;
 
 protected:
     void mousePressEvent(QMouseEvent* event) override
     {
-        if (onClick)
-            onClick();
+        m_pressed = true;
+        m_longPress = false;
+        m_pressPos = event->pos();
+        QTimer::singleShot(650, this, [this]() {
+            if (!m_pressed || m_longPress) return;
+            m_longPress = true;
+            if (onLongPress) onLongPress();
+        });
         QWidget::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        QWidget::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        const bool wasPressed = m_pressed;
+        m_pressed = false;
+        if (!wasPressed) {
+            QWidget::mouseReleaseEvent(event);
+            return;
+        }
+        if (m_longPress) {
+            m_longPress = false;
+            if (onLongPressEnd) onLongPressEnd();
+            return;
+        }
+        const int dx = event->pos().x() - m_pressPos.x();
+        if (qAbs(dx) >= 40) {
+            if (onSwipe) onSwipe(dx);
+        } else if (onClick) {
+            onClick();
+        }
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent* event) override
+    {
+        if (onDoubleClick) onDoubleClick();
+        event->accept();
+    }
+
+private:
+    QPoint m_pressPos;
+    bool m_pressed = false;
+    bool m_longPress = false;
+};
+
+/* QSlider 默认点击沟槽只做 pageStep；这里点击任意位置直接跳到对应值。 */
+class SeekSlider : public QSlider
+{
+public:
+    explicit SeekSlider(Qt::Orientation orientation, QWidget* parent = nullptr)
+        : QSlider(orientation, parent) {}
+
+protected:
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (event->button() != Qt::LeftButton || width() <= 0) {
+            QSlider::mousePressEvent(event);
+            return;
+        }
+        setSliderDown(true);
+        setValue(QStyle::sliderValueFromPosition(
+            minimum(), maximum(), event->pos().x(), width()));
+        emit sliderMoved(value());
+        event->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        if (!isSliderDown() || width() <= 0) {
+            QSlider::mouseMoveEvent(event);
+            return;
+        }
+        setValue(QStyle::sliderValueFromPosition(
+            minimum(), maximum(), event->pos().x(), width()));
+        emit sliderMoved(value());
+        event->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        if (!isSliderDown()) {
+            QSlider::mouseReleaseEvent(event);
+            return;
+        }
+        setSliderDown(false);
+        event->accept();
     }
 };
 
@@ -645,7 +752,8 @@ int main(int argc, char *argv[])
      */
     const int outputVolume = settings_link_output_volumes(&app.settings);
     int volumeApplyResult = outputVolume < 0 ? AUDIO_MIXER_ERROR :
-        audio_mixer_apply_volumes(app.settings.volume_playback, outputVolume);
+        audio_mixer_apply_volumes(app.settings.volume_playback,
+                                  volume_raw_percent(outputVolume));
     bool volumesApplied = volumeApplyResult == AUDIO_MIXER_OK;
     bool volumeSaveFailed = false;
     if (!volumesApplied) log_warn("initial volume group was not applied", "Audio");
@@ -1141,7 +1249,7 @@ int main(int argc, char *argv[])
     bigArtist->setToolTip(playlist.at(currentTrack).path);
     bigArtist->setObjectName("trackArtist");
 
-    QSlider* audioProgress = new QSlider(Qt::Horizontal);
+    SeekSlider* audioProgress = new SeekSlider(Qt::Horizontal);
     audioProgress->setObjectName("audioProgress");
     audioProgress->setRange(0, 0);
     audioProgress->setMinimumHeight(30);
@@ -1308,6 +1416,15 @@ int main(int argc, char *argv[])
     QLabel* fsFileName = new QLabel(QFileInfo(currentVideoPath).fileName());
     fsFileName->setObjectName("fsFileName");
     fsFileName->setStyleSheet("color: #eef6fc; font-size: 14px; font-weight: 600;");
+    QLabel* fsRateLabel = new QLabel("2×");
+    fsRateLabel->setStyleSheet(
+        "color: #04121f; background: #5ce1a4; border-radius: 8px;"
+        "padding: 2px 8px; font-weight: 700;");
+    fsRateLabel->hide();
+    QHBoxLayout* fsHeaderRow = new QHBoxLayout;
+    fsHeaderRow->addWidget(fsFileName);
+    fsHeaderRow->addStretch();
+    fsHeaderRow->addWidget(fsRateLabel);
     QHBoxLayout* fullscreenControls = new QHBoxLayout;
     fullscreenControls->setContentsMargins(0, 0, 0, 0);
     fullscreenControls->setSpacing(10);
@@ -1335,7 +1452,7 @@ int main(int argc, char *argv[])
     fsPlayButton->setToolTip("Play/Pause");
     fsNextButton->setToolTip("Next video");
     fsExitButton->setToolTip("Exit fullscreen");
-    QSlider* fsProgress = new QSlider(Qt::Horizontal);
+    SeekSlider* fsProgress = new SeekSlider(Qt::Horizontal);
     fsProgress->setObjectName("fsProgress");
     fsProgress->setRange(0, 0);
     fsProgress->setMinimumHeight(40);
@@ -1352,7 +1469,7 @@ int main(int argc, char *argv[])
     fullscreenControls->addWidget(fsProgress, 1);
     fullscreenControls->addWidget(fsTime);
     fullscreenControls->addWidget(fsExitButton);
-    fsOverlayLayout->addWidget(fsFileName);
+    fsOverlayLayout->addLayout(fsHeaderRow);
     fsOverlayLayout->addLayout(fullscreenControls);
     fullscreenWindow->hide();
 
@@ -1509,7 +1626,7 @@ int main(int argc, char *argv[])
     settingsVolume->setRange(0, 100);
     settingsVolume->setValue(app.settings.volume_headphone);
     settingsVolume->setFocusPolicy(Qt::NoFocus);
-    QLabel* settingsVolumeValue = new QLabel(QString::number(app.settings.volume_headphone) + "%");
+    QLabel* settingsVolumeValue = new QLabel(volume_db_text(app.settings.volume_headphone));
     settingsVolumeValue->setObjectName("infoText");
     settingsVolumeRow->addWidget(settingsVolume, 1);
     settingsVolumeRow->addWidget(settingsVolumeValue);
@@ -2195,6 +2312,8 @@ int main(int argc, char *argv[])
         mediaIsVideo = false;
         videoSeeking = false;
         videoFullscreen = false;
+        mediaPlayer->setPlaybackRate(1.0);
+        fsRateLabel->hide();
         hide_fs_controls();
         fullscreenWindow->hide();
         fullscreenVideo->clearFrame();
@@ -2209,6 +2328,8 @@ int main(int argc, char *argv[])
     auto begin_video_playback = [&]() {
         mediaIsVideo = true;
         videoSeeking = false;
+        mediaPlayer->setPlaybackRate(1.0);
+        fsRateLabel->hide();
         fsFileName->setText(QFileInfo(currentVideoPath).fileName());
         load_video_media();
         videoFullscreen = true;
@@ -2244,6 +2365,50 @@ int main(int argc, char *argv[])
         }
 
         begin_video_playback();
+    };
+
+    auto seek_video_relative = [&](int dx) {
+        if (!mediaIsVideo) return;
+        const qint64 duration = mediaPlayer->duration();
+        if (duration <= 0 || fullscreenVideo->width() <= 0) return;
+        const qint64 delta = duration * dx / fullscreenVideo->width() / 2;
+        const qint64 target = qBound<qint64>(
+            0, mediaPlayer->position() + delta, duration);
+        const bool wasPlaying = mediaPlayer->state() == QMediaPlayer::PlayingState;
+        videoSeeking = true;
+        mediaPlayer->pause();
+        mediaPlayer->setPosition(target);
+        fsProgress->setValue(static_cast<int>(target));
+        update_video_progress();
+        show_fs_controls();
+        QTimer::singleShot(250, &window, [&, wasPlaying]() {
+            if (!mediaIsVideo) return;
+            if (wasPlaying)
+                mediaPlayer->play();
+            videoSeeking = false;
+            update_video_progress();
+        });
+    };
+
+    fullscreenVideo->onDoubleClick = [&]() {
+        if (!mediaIsVideo) return;
+        play_or_pause_video();
+        show_fs_controls();
+    };
+    fullscreenVideo->onLongPress = [&]() {
+        if (!mediaIsVideo || mediaPlayer->state() != QMediaPlayer::PlayingState)
+            return;
+        mediaPlayer->setPlaybackRate(2.0);
+        fsRateLabel->show();
+        show_fs_controls();
+    };
+    fullscreenVideo->onLongPressEnd = [&]() {
+        if (mediaIsVideo)
+            mediaPlayer->setPlaybackRate(1.0);
+        fsRateLabel->hide();
+    };
+    fullscreenVideo->onSwipe = [&](int dx) {
+        seek_video_relative(dx);
     };
 
     auto switch_video = [&](int step) {
@@ -2452,12 +2617,13 @@ int main(int argc, char *argv[])
      */
     auto sync_volume_ui = [&]() {
         const int volume = app.settings.volume_headphone;
-        const QString text = volumesApplied ? QString("VOL %1").arg(volume) : "VOL ERR";
+        const QString text = volumesApplied
+            ? QString("VOL %1").arg(volume_db_text(volume)) : "VOL ERR";
         dashVolumeLabel->setText(text);
         volumeChip->setText(text);
         miniVolumeBar->setValue(volumesApplied ? volume : 0);
-        volumePanelValue->setText(volumesApplied ? QString("%1%").arg(volume) : "ERR");
-        settingsVolumeValue->setText(volumesApplied ? QString("%1%").arg(volume) : "ERR");
+        volumePanelValue->setText(volumesApplied ? volume_db_text(volume) : "ERR");
+        settingsVolumeValue->setText(volumesApplied ? volume_db_text(volume) : "ERR");
         if (!volumeSlider->isSliderDown())
             volumeSlider->setValue(volumesApplied ? volume : 0);
         if (!settingsVolume->isSliderDown())
@@ -2470,7 +2636,8 @@ int main(int argc, char *argv[])
         if (next > 100) next = 100;
 
         if (!volumesApplied || next != app.settings.volume_headphone) {
-            volumeApplyResult = audio_mixer_apply_volumes(app.settings.volume_playback, next);
+            volumeApplyResult = audio_mixer_apply_volumes(
+                app.settings.volume_playback, volume_raw_percent(next));
             if (volumeApplyResult != AUDIO_MIXER_OK) {
                 volumesApplied = false;
                 sync_volume_ui();
@@ -2519,7 +2686,8 @@ int main(int argc, char *argv[])
     QObject::connect(volumeSlider, &QSlider::valueChanged, [&](int value) {
         if (set_volume_live(value))
             settingsStatus->setText(
-                QString("Volume preview: %1% (release to save)").arg(value));
+                QString("Volume preview: %1 (release to save)")
+                    .arg(volume_db_text(value)));
     });
     QObject::connect(volumeSlider, &QSlider::sliderReleased, [&]() {
         if (set_volume_live(volumeSlider->value()))
@@ -2529,7 +2697,8 @@ int main(int argc, char *argv[])
         settingsVolumeValue->setText(QString::number(value) + "%");
         if (set_volume_live(value))
             settingsStatus->setText(
-                QString("Volume preview: %1% (release to save)").arg(value));
+                QString("Volume preview: %1 (release to save)")
+                    .arg(volume_db_text(value)));
     });
     QObject::connect(settingsVolume, &QSlider::sliderReleased, [&]() {
         if (set_volume_live(settingsVolume->value()))
