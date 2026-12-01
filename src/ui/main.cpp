@@ -61,19 +61,11 @@
 #include <functional>
 
 /* UI 音量 0..100 是感知位置，不是线性振幅。
- * 用平方根把中间位置抬高，再以 dB 显示，避免 50% 以下几乎听不见。 */
+ * 写声卡前用平方根曲线抬高中间位置；给用户看的仍是百分比。 */
 static int volume_raw_percent(int ui_percent)
 {
     const double normalized = qBound(0, ui_percent, 100) / 100.0;
     return qBound(0, qRound(std::sqrt(normalized) * 100.0), 100);
-}
-
-static QString volume_db_text(int ui_percent)
-{
-    if (ui_percent <= 0)
-        return "MUTE";
-    const double db = 10.0 * std::log10(qBound(0, ui_percent, 100) / 100.0);
-    return QString::number(db, 'f', 1) + " dB";
 }
 
 extern "C" {
@@ -1626,7 +1618,8 @@ int main(int argc, char *argv[])
     settingsVolume->setRange(0, 100);
     settingsVolume->setValue(app.settings.volume_headphone);
     settingsVolume->setFocusPolicy(Qt::NoFocus);
-    QLabel* settingsVolumeValue = new QLabel(volume_db_text(app.settings.volume_headphone));
+    QLabel* settingsVolumeValue = new QLabel(
+        QString::number(app.settings.volume_headphone) + "%");
     settingsVolumeValue->setObjectName("infoText");
     settingsVolumeRow->addWidget(settingsVolume, 1);
     settingsVolumeRow->addWidget(settingsVolumeValue);
@@ -2618,12 +2611,12 @@ int main(int argc, char *argv[])
     auto sync_volume_ui = [&]() {
         const int volume = app.settings.volume_headphone;
         const QString text = volumesApplied
-            ? QString("VOL %1").arg(volume_db_text(volume)) : "VOL ERR";
+            ? QString("VOL %1%").arg(volume) : "VOL ERR";
         dashVolumeLabel->setText(text);
         volumeChip->setText(text);
         miniVolumeBar->setValue(volumesApplied ? volume : 0);
-        volumePanelValue->setText(volumesApplied ? volume_db_text(volume) : "ERR");
-        settingsVolumeValue->setText(volumesApplied ? volume_db_text(volume) : "ERR");
+        volumePanelValue->setText(volumesApplied ? QString("%1%").arg(volume) : "ERR");
+        settingsVolumeValue->setText(volumesApplied ? QString("%1%").arg(volume) : "ERR");
         if (!volumeSlider->isSliderDown())
             volumeSlider->setValue(volumesApplied ? volume : 0);
         if (!settingsVolume->isSliderDown())
@@ -2686,8 +2679,7 @@ int main(int argc, char *argv[])
     QObject::connect(volumeSlider, &QSlider::valueChanged, [&](int value) {
         if (set_volume_live(value))
             settingsStatus->setText(
-                QString("Volume preview: %1 (release to save)")
-                    .arg(volume_db_text(value)));
+                QString("Volume preview: %1% (release to save)").arg(value));
     });
     QObject::connect(volumeSlider, &QSlider::sliderReleased, [&]() {
         if (set_volume_live(volumeSlider->value()))
@@ -2697,8 +2689,7 @@ int main(int argc, char *argv[])
         settingsVolumeValue->setText(QString::number(value) + "%");
         if (set_volume_live(value))
             settingsStatus->setText(
-                QString("Volume preview: %1 (release to save)")
-                    .arg(volume_db_text(value)));
+                QString("Volume preview: %1% (release to save)").arg(value));
     });
     QObject::connect(settingsVolume, &QSlider::sliderReleased, [&]() {
         if (set_volume_live(settingsVolume->value()))
