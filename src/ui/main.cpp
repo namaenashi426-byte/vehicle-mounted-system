@@ -458,7 +458,8 @@ private:
  * - 双击自行按两次 release 的时间/落点判断，不依赖 Qt 合成事件；
  * - 左右滑动优先，80px 阈值，拖动中显示 SEEK 预览，松手才 seek；
  * - 上下滑动 40px，左半屏亮度、右半屏音量，mouseMove 连续生效；
- * - 短于 120ms 或不足 2 个 move 样本的“拖动”按异常抖动丢弃。
+ * - 短于 100ms 或没有一次 40px 以上移动的“拖动”按异常抖动丢弃。
+ *   Qt 可能合并多个 tslib 样本，所以不按 tslib 样本数要求 2 次。
  */
 class ClickableVideoCanvas : public VideoCanvas
 {
@@ -541,8 +542,8 @@ protected:
             const QPoint delta = event->pos() - m_pressPos;
             if (qAbs(delta.x()) > 12 || qAbs(delta.y()) > 12)
                 m_longPressCancelled = true;
-            /* 统计“位移已超过 40px”的 Qt mouseMove 事件数，不是硬件采样数；
-             * 两指合成的一次跳变通常只有 1 个这样的样本。 */
+            /* 统计“位移已超过 40px”的 Qt mouseMove 事件；tslib 的多个样本
+             * 可能被 Qt 合并，因此只要求至少 1 次，不把它当硬件采样数。 */
             if (qAbs(delta.x()) >= 40 || qAbs(delta.y()) >= 40)
                 ++m_moveSamples;
 
@@ -584,10 +585,11 @@ protected:
         const int dx = event->pos().x() - m_pressPos.x();
         const int dy = event->pos().y() - m_pressPos.y();
 
-        /* 两指落下/抬起的间隔可能产生一次很短的合成拖动；
-         * 真正的滑动至少要 120ms 且跨过多个 move 样本。 */
+        /* Qt 可能把多个 tslib 样本合并成一个 mouseMoveEvent。
+         * 因此不能要求“2 个 Qt move 事件”；只要求至少 1 次超过 40px 的移动，
+         * 再用 100ms 最短时间滤掉两指落下/抬起的合成短拖动。 */
         if ((qAbs(dx) >= 40 || qAbs(dy) >= 40) &&
-            (m_pressTimer.elapsed() < 120 || m_moveSamples < 2)) {
+            (m_pressTimer.elapsed() < 100 || m_moveSamples < 1)) {
             m_hasLastTap = false;
             return;
         }
