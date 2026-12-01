@@ -1682,9 +1682,9 @@ int main(int argc, char *argv[])
     QHBoxLayout* brightnessRow = new QHBoxLayout;
     QSlider* brightnessSlider = new QSlider(Qt::Horizontal);
     brightnessSlider->setObjectName("settingsSlider");
-    const int kMinBrightnessPercent = 15;
-    brightnessSlider->setRange(kMinBrightnessPercent, 100);
-    brightnessSlider->setValue(qBound(kMinBrightnessPercent,
+    const int kBrightnessMin = 0;
+    brightnessSlider->setRange(kBrightnessMin, 100);
+    brightnessSlider->setValue(qBound(kBrightnessMin,
                                       app.settings.brightness, 100));
     brightnessSlider->setFocusPolicy(Qt::NoFocus);
     QLabel* brightnessValue = new QLabel(
@@ -1727,7 +1727,7 @@ int main(int argc, char *argv[])
     displayLayout->addWidget(brightnessTitle);
     displayLayout->addLayout(brightnessRow);
     QLabel* brightnessHint = new QLabel(
-        QString("Minimum %1% keeps the backlight on.").arg(kMinBrightnessPercent));
+        "0% is the dimmest level; the backlight stays on.");
     brightnessHint->setObjectName("infoText");
     displayLayout->addWidget(brightnessHint);
     displayLayout->addSpacing(6);
@@ -1781,7 +1781,7 @@ int main(int argc, char *argv[])
             settingsStatus->setText("Backlight interface not found; brightness not applied.");
             return false;
         }
-        percent = qBound(kMinBrightnessPercent, percent, 100);
+        percent = qBound(kBrightnessMin, percent, 100);
         /* 最低也要 1 个硬件刻度，绝不用 0 关闭背光。 */
         const int raw = qMax(1, qRound(percent * backlightMax / 100.0));
         QFile file(BACKLIGHT_BRIGHTNESS);
@@ -1797,10 +1797,10 @@ int main(int argc, char *argv[])
     };
 
     auto apply_brightness = [&](int percent) {
-        percent = qBound(kMinBrightnessPercent, percent, 100);
+        percent = qBound(kBrightnessMin, percent, 100);
         if (!write_brightness(percent)) {
             brightnessSlider->setValue(qBound(
-                kMinBrightnessPercent, app.settings.brightness, 100));
+                kBrightnessMin, app.settings.brightness, 100));
             return;
         }
         app.settings.brightness = percent;
@@ -1812,7 +1812,7 @@ int main(int argc, char *argv[])
     };
 
     QObject::connect(brightnessSlider, &QSlider::valueChanged, [&](int value) {
-        value = qBound(kMinBrightnessPercent, value, 100);
+        value = qBound(kBrightnessMin, value, 100);
         brightnessValue->setText(QString::number(value) + "%");
         if (write_brightness(value))
             settingsStatus->setText(
@@ -2835,7 +2835,7 @@ int main(int argc, char *argv[])
         if (!mediaIsVideo || dy == 0) return;
         const int delta = -dy / 5;
         if (x < fullscreenVideo->width() / 2) {
-            const int target = qBound(15, app.settings.brightness + delta, 100);
+            const int target = qBound(kBrightnessMin, app.settings.brightness + delta, 100);
             if (write_brightness(target)) {
                 app.settings.brightness = target;
                 fsAdjustIndicator->setText(
