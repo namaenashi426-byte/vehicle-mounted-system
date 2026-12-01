@@ -96,6 +96,13 @@ int main(void)
     CHECK(trip_recorder_points(&fresh) == 1);
     trip_recorder_close(&fresh);
 
+    TripSummary summary;
+    CHECK(trip_recorder_read_summary(saved_path, &summary) == 0);
+    CHECK(summary.points == 3);
+    CHECK(summary.distance_km > 2.0);
+    CHECK(summary.first_wall[0] != '\0');
+    CHECK(summary.last_wall[0] != '\0');
+
     char command[512];
     snprintf(command, sizeof(command), "rm -rf '%s'", dir);
     CHECK(system(command) == 0);

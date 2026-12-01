@@ -568,7 +568,7 @@ int main(int argc, char *argv[])
 
     /*
      * 左侧常驻栏：
-     *   94px 宽，顶部 logo，下面三个导航项，底部头像/菜单占位。
+     *   94px 宽，顶部 logo，下面四个导航项，底部头像/菜单占位。
      * 页面切换只改右区 QStackedWidget，不动左栏。
      */
     QWidget* rail = new QWidget;
@@ -587,19 +587,23 @@ int main(int argc, char *argv[])
 
     QPushButton* dashboardNav = new QPushButton("⌂  HOME");
     QPushButton* mediaNav     = new QPushButton("♫  MEDIA");
+    QPushButton* tripNav      = new QPushButton("◈  TRIP");
     QPushButton* settingsNav  = new QPushButton("⚙  SETTINGS");
 
     dashboardNav->setObjectName("railNav");
     mediaNav->setObjectName("railNav");
+    tripNav->setObjectName("railNav");
     settingsNav->setObjectName("railNav");
 
     dashboardNav->setCheckable(true);
     mediaNav->setCheckable(true);
+    tripNav->setCheckable(true);
     settingsNav->setCheckable(true);
     dashboardNav->setChecked(true);
 
     dashboardNav->setFocusPolicy(Qt::NoFocus);
     mediaNav->setFocusPolicy(Qt::NoFocus);
+    tripNav->setFocusPolicy(Qt::NoFocus);
     settingsNav->setFocusPolicy(Qt::NoFocus);
 
     QVBoxLayout* navLayout = new QVBoxLayout;
@@ -607,6 +611,7 @@ int main(int argc, char *argv[])
     navLayout->setSpacing(8);
     navLayout->addWidget(dashboardNav);
     navLayout->addWidget(mediaNav);
+    navLayout->addWidget(tripNav);
     navLayout->addWidget(settingsNav);
 
     railLayout->addLayout(navLayout);
@@ -1431,9 +1436,127 @@ int main(int argc, char *argv[])
     QObject::connect(kmhButton, &QPushButton::clicked, [&]() { set_units(1); });
     QObject::connect(mphButton, &QPushButton::clicked, [&]() { set_units(0); });
 
+    /* ======================== Trip History 页 ======================== */
+
+    QWidget* tripPage = new QWidget;
+    QVBoxLayout* tripLayout = new QVBoxLayout(tripPage);
+    tripLayout->setContentsMargins(26, 20, 26, 20);
+    tripLayout->setSpacing(14);
+
+    QHBoxLayout* tripHeader = new QHBoxLayout;
+    QLabel* tripTitle = new QLabel("TRIP HISTORY");
+    tripTitle->setObjectName("pageTitle");
+    QPushButton* tripRefresh = new QPushButton;
+    tripRefresh->setObjectName("miniStep");
+    tripRefresh->setIcon(make_media_icon(MediaReplay));
+    tripRefresh->setIconSize(QSize(18, 18));
+    tripRefresh->setFixedSize(36, 36);
+    tripRefresh->setFocusPolicy(Qt::NoFocus);
+    tripRefresh->setToolTip("Refresh trip list");
+    tripHeader->addWidget(tripTitle);
+    tripHeader->addStretch();
+    tripHeader->addWidget(tripRefresh);
+    tripLayout->addLayout(tripHeader);
+
+    QHBoxLayout* tripBody = new QHBoxLayout;
+    tripBody->setSpacing(14);
+    QListWidget* tripList = new QListWidget;
+    tripList->setObjectName("tripList");
+    tripList->setFixedWidth(320);
+    tripBody->addWidget(tripList);
+
+    QFrame* tripSummaryCard = new QFrame;
+    tripSummaryCard->setObjectName("card");
+    QVBoxLayout* tripSummaryLayout = new QVBoxLayout(tripSummaryCard);
+    tripSummaryLayout->setContentsMargins(22, 20, 22, 20);
+    tripSummaryLayout->setSpacing(8);
+    QLabel* tripFileLabel = new QLabel("Select a trip");
+    tripFileLabel->setObjectName("trackTitle");
+    tripFileLabel->setWordWrap(true);
+    QLabel* tripPointsValue = new QLabel("--");
+    tripPointsValue->setObjectName("statValue");
+    QLabel* tripDistanceValue = new QLabel("--");
+    tripDistanceValue->setObjectName("statValue");
+    QLabel* tripStartValue = new QLabel("START --");
+    tripStartValue->setObjectName("infoText");
+    QLabel* tripEndValue = new QLabel("END --");
+    tripEndValue->setObjectName("infoText");
+    QLabel* tripPathValue = new QLabel;
+    tripPathValue->setObjectName("infoText");
+    tripPathValue->setWordWrap(true);
+    tripSummaryLayout->addWidget(tripFileLabel);
+    tripSummaryLayout->addWidget(tripPointsValue);
+    tripSummaryLayout->addWidget(tripDistanceValue);
+    tripSummaryLayout->addWidget(tripStartValue);
+    tripSummaryLayout->addWidget(tripEndValue);
+    tripSummaryLayout->addWidget(tripPathValue);
+    tripSummaryLayout->addStretch();
+    tripBody->addWidget(tripSummaryCard, 1);
+    tripLayout->addLayout(tripBody, 1);
+
+    auto update_trip_summary = [&]() {
+        QListWidgetItem* item = tripList->currentItem();
+        if (!item) {
+            tripFileLabel->setText("No trip CSV");
+            tripPointsValue->setText("--");
+            tripDistanceValue->setText("--");
+            tripStartValue->setText("START --");
+            tripEndValue->setText("END --");
+            tripPathValue->setText(QString("Directory: ") + TRIP_DIR);
+            return;
+        }
+
+        const QString path = item->data(Qt::UserRole).toString();
+        TripSummary summary;
+        tripFileLabel->setText(item->text());
+        tripPathValue->setText(path);
+        if (trip_recorder_read_summary(path.toLocal8Bit().constData(), &summary) != 0) {
+            tripPointsValue->setText("READ ERR");
+            tripDistanceValue->setText("--");
+            tripStartValue->setText("START --");
+            tripEndValue->setText("END --");
+            return;
+        }
+        tripPointsValue->setText(QString("%1 points").arg(summary.points));
+        tripDistanceValue->setText(
+            QString("%1 km").arg(summary.distance_km, 0, 'f', 2));
+        tripStartValue->setText(QString("START %1").arg(
+            summary.points > 0 ? QString(summary.first_wall) : "--"));
+        tripEndValue->setText(QString("END %1").arg(
+            summary.points > 0 ? QString(summary.last_wall) : "--"));
+    };
+
+    auto refresh_trip_list = [&]() {
+        const QString selected = tripList->currentItem()
+            ? tripList->currentItem()->text() : QString();
+        tripList->clear();
+        const QFileInfoList files = QDir(TRIP_DIR).entryInfoList(
+            QStringList() << "trip_*.csv", QDir::Files,
+            QDir::Name | QDir::Reversed);
+        for (const QFileInfo& info : files) {
+            QListWidgetItem* item = new QListWidgetItem(info.fileName());
+            item->setData(Qt::UserRole, info.absoluteFilePath());
+            tripList->addItem(item);
+        }
+        int row = 0;
+        for (int i = 0; i < tripList->count(); ++i) {
+            if (tripList->item(i)->text() == selected) {
+                row = i;
+                break;
+            }
+        }
+        if (tripList->count() > 0)
+            tripList->setCurrentRow(row);
+        update_trip_summary();
+    };
+    QObject::connect(tripList, &QListWidget::itemSelectionChanged, update_trip_summary);
+    QObject::connect(tripRefresh, &QPushButton::clicked, refresh_trip_list);
+    refresh_trip_list();
+
     pages->addWidget(dashboardPage);
     pages->addWidget(mediaPage);
     pages->addWidget(settingsPage);
+    pages->addWidget(tripPage);
 
     /* [&] 引用 main 内的同一组控件，变量须覆盖事件循环的整个运行期。 */
     auto setPage = [&](int index) {
@@ -1441,11 +1564,13 @@ int main(int argc, char *argv[])
         dashboardNav->setChecked(index == 0);
         mediaNav->setChecked(index == 1);
         settingsNav->setChecked(index == 2);
+        tripNav->setChecked(index == 3);
     };
 
     QObject::connect(dashboardNav, &QPushButton::clicked, [&]() { setPage(0); });
     QObject::connect(mediaNav,     &QPushButton::clicked, [&]() { setPage(1); });
     QObject::connect(settingsNav,  &QPushButton::clicked, [&]() { setPage(2); });
+    QObject::connect(tripNav,      &QPushButton::clicked, [&]() { setPage(3); });
 
     /* ======================== 音频与数据 ======================== */
 
@@ -2357,6 +2482,23 @@ int main(int argc, char *argv[])
         "  border-radius: 8px;"
         "}"
         "QListWidget#videoList::item:selected {"
+        "  background-color: #18324a;"
+        "  color: #ffffff;"
+        "}"
+        "QListWidget#tripList {"
+        "  background-color: #0c1620;"
+        "  border: 1px solid #223447;"
+        "  border-radius: 12px;"
+        "  color: #c7d8e8;"
+        "  font-size: 13px;"
+        "  padding: 4px;"
+        "  outline: 0;"
+        "}"
+        "QListWidget#tripList::item {"
+        "  padding: 10px;"
+        "  border-radius: 8px;"
+        "}"
+        "QListWidget#tripList::item:selected {"
         "  background-color: #18324a;"
         "  color: #ffffff;"
         "}"

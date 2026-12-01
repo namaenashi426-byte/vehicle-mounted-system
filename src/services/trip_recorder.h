@@ -23,6 +23,15 @@ typedef struct {
     double last_lon;
 } TripRecorder;
 
+#define TRIP_TIME_LEN 32
+
+typedef struct {
+    int points;
+    double distance_km;
+    char first_wall[TRIP_TIME_LEN];
+    char last_wall[TRIP_TIME_LEN];
+} TripSummary;
+
 /* 创建 dir（必要时递归创建）；若已有 trip_*.csv，续写最新文件并恢复距离/点数，
  * 否则新建 trip_YYYYmmdd_HHMMSS.csv。0 成功，-1 失败。 */
 int trip_recorder_open(TripRecorder *recorder, const char *dir);
@@ -37,6 +46,9 @@ int trip_recorder_add(TripRecorder *recorder, const GpsFix *fix);
 
 /* 关闭文件；可重复调用。 */
 void trip_recorder_close(TripRecorder *recorder);
+
+/* 读取 CSV 摘要；0 成功，-1 失败。 */
+int trip_recorder_read_summary(const char *path, TripSummary *summary);
 
 double trip_recorder_distance_km(const TripRecorder *recorder);
 int trip_recorder_points(const TripRecorder *recorder);
