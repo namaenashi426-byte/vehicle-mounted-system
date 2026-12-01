@@ -541,6 +541,8 @@ protected:
             const QPoint delta = event->pos() - m_pressPos;
             if (qAbs(delta.x()) > 12 || qAbs(delta.y()) > 12)
                 m_longPressCancelled = true;
+            /* 统计“位移已超过 40px”的 Qt mouseMove 事件数，不是硬件采样数；
+             * 两指合成的一次跳变通常只有 1 个这样的样本。 */
             if (qAbs(delta.x()) >= 40 || qAbs(delta.y()) >= 40)
                 ++m_moveSamples;
 
