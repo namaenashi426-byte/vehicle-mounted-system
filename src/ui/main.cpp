@@ -56,6 +56,11 @@
 #include <QMouseEvent>
 #include <QTouchEvent>
 #include <QElapsedTimer>
+#include <QSocketNotifier>
+#include <atomic>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <unistd.h>
 
 #include <cmath>
 #include <csignal>
@@ -315,6 +320,71 @@ public:
     }
 };
 
+/*
+ * tslib 单点插件会把多指压成鼠标事件；QTouchEvent 不一定送到画布。
+ * 这里旁路读取 evdev 的 MT slot 数，仅用于抑制两指/多指手势，不消费 Qt 输入。
+ */
+class TouchContactMonitor : public QObject
+{
+public:
+    explicit TouchContactMonitor(QObject* parent = nullptr) : QObject(parent) {}
+
+    bool start(const char* device)
+    {
+        m_fd = ::open(device, O_RDONLY | O_NONBLOCK);
+        if (m_fd < 0)
+            return false;
+        m_notifier = new QSocketNotifier(m_fd, QSocketNotifier::Read, this);
+        QObject::connect(m_notifier, &QSocketNotifier::activated, [this]() {
+            drain();
+        });
+        return true;
+    }
+
+    bool isMultiTouch() const { return m_multi.load(); }
+
+private:
+    void drain()
+    {
+        struct input_event events[32];
+        ssize_t bytes;
+        while ((bytes = ::read(m_fd, events, sizeof(events))) > 0) {
+            const int count = static_cast<int>(bytes / sizeof(events[0]));
+            for (int i = 0; i < count; ++i) {
+                const struct input_event& ev = events[i];
+                if (ev.type == EV_ABS && ev.code == ABS_MT_SLOT) {
+                    m_slot = qBound(0, ev.value, 15);
+                } else if (ev.type == EV_ABS &&
+                           ev.code == ABS_MT_TRACKING_ID) {
+                    const bool active = ev.value >= 0;
+                    if (m_active[m_slot] != active) {
+                        m_active[m_slot] = active;
+                        m_contacts += active ? 1 : -1;
+                        if (m_contacts < 0) m_contacts = 0;
+                    }
+                } else if (ev.type == EV_KEY && ev.code == BTN_TOUCH &&
+                           ev.value == 0) {
+                    memset(m_active, 0, sizeof(m_active));
+                    m_contacts = 0;
+                } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
+                    m_multi.store(m_contacts > 1);
+                } else if (ev.type == EV_SYN && ev.code == SYN_DROPPED) {
+                    memset(m_active, 0, sizeof(m_active));
+                    m_contacts = 0;
+                    m_multi.store(false);
+                }
+            }
+        }
+    }
+
+    int m_fd = -1;
+    QSocketNotifier* m_notifier = nullptr;
+    int m_slot = 0;
+    int m_contacts = 0;
+    bool m_active[16] = {};
+    std::atomic<bool> m_multi{false};
+};
+
 class VideoCanvas : public QWidget
 {
 public:
@@ -385,6 +455,7 @@ public:
     std::function<void(int x)> onVerticalEnd;
     std::function<bool()> controlsVisible;
     std::function<void()> onHideControls;
+    std::function<bool()> multiTouchActive;
 
 protected:
     bool event(QEvent* event) override
@@ -416,7 +487,7 @@ protected:
 
     void mousePressEvent(QMouseEvent* event) override
     {
-        if (m_multiTouch) {
+        if (m_multiTouch || (multiTouchActive && multiTouchActive())) {
             event->accept();
             return;
         }
@@ -438,7 +509,7 @@ protected:
 
     void mouseMoveEvent(QMouseEvent* event) override
     {
-        if (m_multiTouch) {
+        if (m_multiTouch || (multiTouchActive && multiTouchActive())) {
             event->accept();
             return;
         }
@@ -472,7 +543,8 @@ protected:
     {
         const bool wasPressed = m_pressed;
         m_pressed = false;
-        if (!wasPressed || m_multiTouch) {
+        if (!wasPressed || m_multiTouch ||
+            (multiTouchActive && multiTouchActive())) {
             event->accept();
             return;
         }
@@ -870,6 +942,10 @@ int main(int argc, char *argv[])
     TripRecorder trip;
     if (trip_recorder_open(&trip, TRIP_DIR) != 0)
         log_warn("trip recorder could not open /opt/vehicle/data/trips", "GPS");
+
+    TouchContactMonitor touchMonitor;
+    if (!touchMonitor.start("/dev/input/event1"))
+        log_warn("touch multi-contact monitor could not open event1", "Touch");
 
     /*
      * 启动音量：先统一配置，再应用整组控件。
@@ -1525,6 +1601,9 @@ int main(int argc, char *argv[])
     fullscreenLayout->setSpacing(0);
 
     ClickableVideoCanvas* fullscreenVideo = new ClickableVideoCanvas(fullscreenWindow);
+    fullscreenVideo->multiTouchActive = [&touchMonitor]() {
+        return touchMonitor.isMultiTouch();
+    };
     fullscreenVideo->setObjectName("fullscreenVideo");
     fullscreenVideo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     fullscreenLayout->addWidget(fullscreenVideo, 1);
