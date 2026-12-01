@@ -22,6 +22,23 @@ static void rejected(const char *body)
     CHECK(fix.lat == 0 && fix.lon == 0 && fix.fix_quality == 0 && fix.satellites == 0);
 }
 
+static int parse_rmc_body(const char *body, GpsRmc *rmc)
+{
+    unsigned int sum = 0;
+    for (const char *p = body; *p; ++p) sum ^= (unsigned char)*p;
+    char sentence[256];
+    snprintf(sentence, sizeof(sentence), "$%s*%02X", body, sum);
+    return nmea_parse_rmc(sentence, rmc);
+}
+
+static void rejected_rmc(const char *body)
+{
+    GpsRmc rmc;
+    memset(&rmc, 0x7f, sizeof(rmc));
+    CHECK(parse_rmc_body(body, &rmc) == -1);
+    CHECK(rmc.valid == 0 && rmc.utc_time == 0 && rmc.lat == 0 && rmc.lon == 0);
+}
+
 int main(void)
 {
     GpsFix fix;
@@ -48,6 +65,22 @@ int main(void)
     CHECK(nmea_parse_gga("$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*00", &fix) == -1);
     CHECK(nmea_parse_gga(NULL, &fix) == -1 && fix.valid == 0);
     CHECK(nmea_parse_gga("", NULL) == -1);
+
+    GpsRmc rmc;
+    CHECK(parse_rmc_body("GPRMC,123519.50,A,4807.038,N,01131.000,E,022.4,084.4,230326,003.1,W", &rmc) == 0);
+    CHECK(rmc.valid == 1 && rmc.utc_time == 123519 && rmc.utc_millisecond == 500);
+    CHECK(rmc.year == 2026 && rmc.month == 3 && rmc.day == 23);
+    CHECK(fabs(rmc.speed_knots - 22.4) < 0.000001);
+    CHECK(fabs(rmc.course_deg - 84.4) < 0.000001);
+    CHECK(parse_rmc_body("GPRMC,123519,A,4807.038,S,01131.000,W,0,0,230326,,", &rmc) == 0);
+    CHECK(rmc.lat < 0 && rmc.lon < 0);
+    CHECK(parse_rmc_body("GPRMC,123519,V,,,,,,,230326,,", &rmc) == 0);
+    CHECK(rmc.valid == 0);
+    rejected_rmc("GPRMC,123519,A,4807.038,N,01131.000,E,bad,20,230326,,");
+    rejected_rmc("GPRMC,123519,A,4807.038,N,01131.000,E,10,20,320326,,");
+    rejected_rmc("GPRMC,123519,A,4807.038,N,01131.000,E,10,20,230326,,*00");
+    CHECK(nmea_parse_rmc(NULL, &rmc) == -1 && rmc.valid == 0);
+
     printf("PASS nmea: %d checks\n", checks);
     return 0;
 }

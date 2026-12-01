@@ -19,6 +19,9 @@ static void* gps_thread(void* arg)
     char line[len_buf];    // 跨多次 read 保留的报文行，末尾预留位置放 '\0'
     int len_line = 0;      // 行缓冲累积数据长度
     int flag_satrt = 0;    // 行缓冲累积开始标志位
+    GpsRmc last_rmc;       // RMC 提供日期/速度，GGA 提供质量/卫星
+    memset(&last_rmc, 0, sizeof(last_rmc));
+    int have_rmc = 0;
     while(1)
     {
         /* 只在复制 running 时持锁；先解锁再检查退出，避免带锁 break。 */
@@ -84,13 +87,31 @@ static void* gps_thread(void* arg)
                 line[len_line] = '\0';    // 当前位置截断
 
                 /* 初筛类型后交给解析器校验；合法的无定位报文也入队，valid=0。 */
-                if (strchr(line, '*') !=NULL && strncmp(line + 3, "GGA", 3) == 0)
+                if (strchr(line, '*') != NULL &&
+                    strncmp(line + 3, "RMC", 3) == 0) {
+                    GpsRmc rmc;
+                    if (nmea_parse_rmc(line, &rmc) == 0) {
+                        last_rmc = rmc;
+                        have_rmc = 1;
+                    }
+                } else if (strchr(line, '*') !=NULL &&
+                           strncmp(line + 3, "GGA", 3) == 0)
                 {
                     GpsFix fix;
                     if (nmea_parse_gga(line, &fix) != 0) {
                         log_err("parse_gga error !", NULL);
                     }
                     else {
+                        /* GGA 没有日期/速度；若同一轮已有有效 RMC，合并进去。
+                         * 不改变 GGA 的定位有效性，RMC 只补日期和速度。 */
+                        if (have_rmc && last_rmc.valid) {
+                            fix.has_date = 1;
+                            fix.year = last_rmc.year;
+                            fix.month = last_rmc.month;
+                            fix.day = last_rmc.day;
+                            fix.speed_kmh = last_rmc.speed_knots * 1.852;
+                            fix.course_deg = last_rmc.course_deg;
+                        }
                         /*已解析的 GPS 数据入队*/
                         int dropped = gps_queue_push(&gps->queue, &fix);
                         if (dropped == 1) {

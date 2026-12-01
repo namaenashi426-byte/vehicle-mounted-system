@@ -56,7 +56,7 @@ static int transform_lat_and_lon(double value, double *out)
 }
 
 /* 接收 hhmmss[.小数秒]，整秒与毫秒分存；不能用 strtoll 直接解析含小数点的整段。 */
-static int parse_utc_time(const char *text, GpsFix *out)
+static int parse_utc_time(const char *text, long long *utc_time, int *millisecond_out)
 {
     if (text[0] == '\0') return 0;    // 无定位报文允许尚未取得时间
 
@@ -84,8 +84,8 @@ static int parse_utc_time(const char *text, GpsFix *out)
             }
         }
     }
-    out->utc_time = hhmmss;
-    out->utc_millisecond = millisecond;
+    *utc_time = hhmmss;
+    *millisecond_out = millisecond;
     return 0;
 }
 
@@ -190,7 +190,8 @@ static int parse_gga_fields(const char *sentence, GpsFix *out)
         field_count = i;
 
         if(i == 1) {
-            if (parse_utc_time(buffer, out) != 0) {
+            if (parse_utc_time(buffer, &out->utc_time,
+                               &out->utc_millisecond) != 0) {
                 free(my_sentence);
                 return -1;
             }
@@ -332,5 +333,172 @@ int nmea_parse_gga(const char *sentence, GpsFix *out)
     GpsFix parsed;
     if (parse_gga_fields(sentence, &parsed) != 0) return -1;
     *out = parsed;                    // 成功才提交，错误不会留下半句坐标
+    return 0;
+}
+
+/* RMC 日期 ddmmyy，只做日历合法性检查；不做时区换算。 */
+static int parse_rmc_date(const char *text, GpsRmc *out)
+{
+    if (strlen(text) != 6) return -1;
+    for (int i = 0; i < 6; ++i) {
+        if (!isdigit((unsigned char)text[i])) return -1;
+    }
+    const int day = (text[0] - '0') * 10 + (text[1] - '0');
+    const int month = (text[2] - '0') * 10 + (text[3] - '0');
+    const int yy = (text[4] - '0') * 10 + (text[5] - '0');
+    if (month < 1 || month > 12 || day < 1) return -1;
+
+    static const int days_in_month[] = {
+        31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
+    };
+    const int year = 2000 + yy;
+    const int leap = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+    const int max_day = days_in_month[month - 1] + (month == 2 && leap ? 1 : 0);
+    if (day > max_day) return -1;
+
+    out->year = year;
+    out->month = month;
+    out->day = day;
+    return 0;
+}
+
+static int parse_rmc_fields(const char *sentence, GpsRmc *out)
+{
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (!sentence) return -1;
+
+    char* star = strchr(sentence, '*');
+    if (sentence[0] != '$' || star == NULL) return -1;
+    if (check_sum(sentence, star) != 0) return -1;
+
+    char* copy = malloc(strlen(sentence) + 1);
+    if (!copy) return -1;
+    strcpy(copy, sentence);
+    char* cursor = copy;
+
+    char buffer[32];
+    int rc = field_split(&cursor, buffer, sizeof(buffer));
+    if (rc != 1 || strlen(buffer) != 6 || strcmp(buffer + 3, "RMC") != 0) {
+        free(copy);
+        return -1;
+    }
+
+    int field_count = 0;
+    int lat_negative = 0;
+    int lon_negative = 0;
+    int have_lat = 0;
+    int have_lon = 0;
+    char status = '\0';
+    for (int i = 1; ; ++i) {
+        rc = field_split(&cursor, buffer, sizeof(buffer));
+        if (rc < 0) {
+            free(copy);
+            return -1;
+        }
+        if (rc == 0) break;
+        field_count = i;
+
+        if (i == 1) {
+            if (parse_utc_time(buffer, &out->utc_time,
+                               &out->utc_millisecond) != 0) {
+                free(copy);
+                return -1;
+            }
+        } else if (i == 2) {
+            if (buffer[0] != 'A' && buffer[0] != 'V') {
+                free(copy);
+                return -1;
+            }
+            status = buffer[0];
+        } else if (i == 3) {
+            if (buffer[0] != '\0') {
+                char* fail = NULL;
+                errno = 0;
+                double value = strtod(buffer, &fail);
+                if (errno == ERANGE || fail == buffer || *fail != '\0' ||
+                    !isfinite(value) || transform_lat_and_lon(value, &out->lat) != 0) {
+                    free(copy);
+                    return -1;
+                }
+                have_lat = 1;
+            }
+        } else if (i == 4) {
+            if (buffer[0] == 'S') lat_negative = 1;
+            else if (buffer[0] != 'N' && buffer[0] != '\0') {
+                free(copy);
+                return -1;
+            }
+        } else if (i == 5) {
+            if (buffer[0] != '\0') {
+                char* fail = NULL;
+                errno = 0;
+                double value = strtod(buffer, &fail);
+                if (errno == ERANGE || fail == buffer || *fail != '\0' ||
+                    !isfinite(value) || transform_lat_and_lon(value, &out->lon) != 0) {
+                    free(copy);
+                    return -1;
+                }
+                have_lon = 1;
+            }
+        } else if (i == 6) {
+            if (buffer[0] == 'W') lon_negative = 1;
+            else if (buffer[0] != 'E' && buffer[0] != '\0') {
+                free(copy);
+                return -1;
+            }
+        } else if (i == 7) {
+            if (buffer[0] != '\0') {
+                char* fail = NULL;
+                errno = 0;
+                out->speed_knots = strtod(buffer, &fail);
+                if (errno == ERANGE || fail == buffer || *fail != '\0' ||
+                    !isfinite(out->speed_knots) || out->speed_knots < 0) {
+                    free(copy);
+                    return -1;
+                }
+            }
+        } else if (i == 8) {
+            if (buffer[0] != '\0') {
+                char* fail = NULL;
+                errno = 0;
+                out->course_deg = strtod(buffer, &fail);
+                if (errno == ERANGE || fail == buffer || *fail != '\0' ||
+                    !isfinite(out->course_deg) ||
+                    out->course_deg < 0 || out->course_deg > 360) {
+                    free(copy);
+                    return -1;
+                }
+            }
+        } else if (i == 9) {
+            if (buffer[0] != '\0' && parse_rmc_date(buffer, out) != 0) {
+                free(copy);
+                return -1;
+            }
+        }
+    }
+    free(copy);
+
+    if (field_count < 9) return -1;
+    if (status == '\0') return -1;
+    if (status == 'A' && (!have_lat || !have_lon)) return -1;
+    if (have_lat && lat_negative) out->lat = -out->lat;
+    if (have_lon && lon_negative) out->lon = -out->lon;
+    if (out->lat < -90.0 || out->lat > 90.0 ||
+        out->lon < -180.0 || out->lon > 180.0) return -1;
+
+    out->valid = (status == 'A');
+    return 0;
+}
+
+int nmea_parse_rmc(const char *sentence, GpsRmc *out)
+{
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (!sentence) return -1;
+
+    GpsRmc parsed;
+    if (parse_rmc_fields(sentence, &parsed) != 0) return -1;
+    *out = parsed;
     return 0;
 }

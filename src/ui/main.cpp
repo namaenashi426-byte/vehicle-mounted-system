@@ -1999,8 +1999,10 @@ int main(int argc, char *argv[])
 
         if (app.fix.valid) {
             gpsChip->setText("GPS · FIX");
-            gpsFixLabel->setText(
-                QString("FIX · %1 SAT").arg(app.fix.satellites));
+            QString fixText = QString("FIX · %1 SAT").arg(app.fix.satellites);
+            if (app.fix.has_date)
+                fixText += QString(" · %1 km/h").arg(app.fix.speed_kmh, 0, 'f', 1);
+            gpsFixLabel->setText(fixText);
             gpsCoordLabel->setText(
                 QString("%1, %2")
                     .arg(app.fix.lat, 0, 'f', 5)

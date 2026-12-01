@@ -112,7 +112,7 @@ static void load_existing_summary(TripRecorder *recorder)
 static int write_header(TripRecorder *recorder)
 {
     if (fprintf(recorder->file,
-                "wall_time,lat,lon,utc_time,utc_ms,fix_quality,satellites,distance_km\n") < 0 ||
+                "wall_time,lat,lon,utc_time,utc_ms,fix_quality,satellites,distance_km,gps_date,speed_kmh\n") < 0 ||
         fflush(recorder->file) != 0) {
         fclose(recorder->file);
         recorder->file = NULL;
@@ -210,10 +210,15 @@ int trip_recorder_add(TripRecorder *recorder, const GpsFix *fix)
     if (localtime_r(&now, &local) != NULL)
         strftime(wall, sizeof(wall), "%Y-%m-%d %H:%M:%S", &local);
 
-    if (fprintf(recorder->file, "%s,%.7f,%.7f,%lld,%d,%d,%d,%.6f\n",
+    char gps_date[16] = "-";
+    if (fix->has_date)
+        snprintf(gps_date, sizeof(gps_date), "%04d-%02d-%02d",
+                 fix->year, fix->month, fix->day);
+
+    if (fprintf(recorder->file, "%s,%.7f,%.7f,%lld,%d,%d,%d,%.6f,%s,%.3f\n",
                 wall, fix->lat, fix->lon, fix->utc_time,
                 fix->utc_millisecond, fix->fix_quality, fix->satellites,
-                recorder->distance_km + delta) < 0 ||
+                recorder->distance_km + delta, gps_date, fix->speed_kmh) < 0 ||
         fflush(recorder->file) != 0) {
         recorder->recording = 0;
         return -1;
