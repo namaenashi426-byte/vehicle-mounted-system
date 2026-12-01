@@ -375,8 +375,18 @@ public:
     void setPoints(const QVector<QPointF>& points)
     {
         m_points = points;
+        m_progress = 1.0;
         update();
     }
+
+    void setProgress(double progress)
+    {
+        m_progress = qBound(0.0, progress, 1.0);
+        update();
+    }
+
+    double progress() const { return m_progress; }
+    bool hasTrack() const { return m_points.size() >= 2; }
 
 protected:
     void paintEvent(QPaintEvent*) override
@@ -423,18 +433,35 @@ protected:
                 height() - (offsetY + (p.y() - minLat) * scale));
         }
 
-        painter.setPen(QPen(QColor("#3ea6ff"), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setPen(QPen(QColor("#284b63"), 2));
         painter.drawPolyline(poly);
+
+        const double segment = m_progress * (poly.size() - 1);
+        const int whole = qBound(0, static_cast<int>(segment), poly.size() - 1);
+        const double frac = segment - whole;
+        QPolygonF traveled = poly.mid(0, whole + 1);
+        QPointF current = poly.at(whole);
+        if (whole + 1 < poly.size()) {
+            current = poly.at(whole) +
+                (poly.at(whole + 1) - poly.at(whole)) * frac;
+            traveled << current;
+        }
+
+        painter.setPen(QPen(QColor("#3ea6ff"), 3, Qt::SolidLine,
+                            Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPolyline(traveled);
+
         painter.setPen(QPen(QColor("#5ce1a4"), 2));
         painter.setBrush(QColor("#5ce1a4"));
         painter.drawEllipse(poly.first(), 5, 5);
         painter.setPen(QPen(QColor("#ff7a7a"), 2));
         painter.setBrush(QColor("#ff7a7a"));
-        painter.drawEllipse(poly.last(), 5, 5);
+        painter.drawEllipse(current, 5, 5);
     }
 
 private:
     QVector<QPointF> m_points;
+    double m_progress = 1.0;
 };
 
 
@@ -1520,6 +1547,13 @@ int main(int argc, char *argv[])
     QHBoxLayout* tripHeader = new QHBoxLayout;
     QLabel* tripTitle = new QLabel("TRIP HISTORY");
     tripTitle->setObjectName("pageTitle");
+    QPushButton* tripReplayButton = new QPushButton;
+    tripReplayButton->setObjectName("miniStep");
+    tripReplayButton->setIcon(make_media_icon(MediaPlay));
+    tripReplayButton->setIconSize(QSize(18, 18));
+    tripReplayButton->setFixedSize(36, 36);
+    tripReplayButton->setFocusPolicy(Qt::NoFocus);
+    tripReplayButton->setToolTip("Replay track");
     QPushButton* tripRefresh = new QPushButton;
     tripRefresh->setObjectName("miniStep");
     tripRefresh->setIcon(make_media_icon(MediaReplay));
@@ -1529,6 +1563,7 @@ int main(int argc, char *argv[])
     tripRefresh->setToolTip("Refresh trip list");
     tripHeader->addWidget(tripTitle);
     tripHeader->addStretch();
+    tripHeader->addWidget(tripReplayButton);
     tripHeader->addWidget(tripRefresh);
     tripLayout->addLayout(tripHeader);
 
@@ -1561,6 +1596,14 @@ int main(int argc, char *argv[])
     QLabel* tripTrackCaption = new QLabel("TRACK PREVIEW · no basemap");
     tripTrackCaption->setObjectName("eyebrow");
     TrackView* tripTrack = new TrackView;
+    QTimer* tripReplayTimer = new QTimer(tripPage);
+    tripReplayTimer->setInterval(50);
+    auto reset_trip_replay = [&]() {
+        tripReplayTimer->stop();
+        tripReplayButton->setIcon(make_media_icon(MediaPlay));
+        tripReplayButton->setToolTip("Replay track");
+        tripTrack->setProgress(1.0);
+    };
     tripSummaryLayout->addWidget(tripFileLabel);
     tripSummaryLayout->addWidget(tripPointsValue);
     tripSummaryLayout->addWidget(tripDistanceValue);
@@ -1583,6 +1626,8 @@ int main(int argc, char *argv[])
             tripEndValue->setText("END --");
             tripPathValue->setText(QString("Directory: ") + TRIP_DIR);
             tripTrack->setPoints(QVector<QPointF>());
+            reset_trip_replay();
+            tripReplayButton->setEnabled(false);
             return;
         }
 
@@ -1596,6 +1641,8 @@ int main(int argc, char *argv[])
             tripStartValue->setText("START --");
             tripEndValue->setText("END --");
             tripTrack->setPoints(QVector<QPointF>());
+            reset_trip_replay();
+            tripReplayButton->setEnabled(false);
             return;
         }
         tripPointsValue->setText(QString("%1 points").arg(summary.points));
@@ -1616,6 +1663,8 @@ int main(int argc, char *argv[])
                 polyline.append(QPointF(points[i].lon, points[i].lat));
         }
         tripTrack->setPoints(polyline);
+        reset_trip_replay();
+        tripReplayButton->setEnabled(tripTrack->hasTrack());
     };
 
     auto refresh_trip_list = [&]() {
@@ -1643,6 +1692,31 @@ int main(int argc, char *argv[])
     };
     QObject::connect(tripList, &QListWidget::itemSelectionChanged, update_trip_summary);
     QObject::connect(tripRefresh, &QPushButton::clicked, refresh_trip_list);
+    QObject::connect(tripReplayButton, &QPushButton::clicked, [&]() {
+        if (!tripTrack->hasTrack()) return;
+        if (tripReplayTimer->isActive()) {
+            tripReplayTimer->stop();
+            tripReplayButton->setIcon(make_media_icon(MediaPlay));
+            tripReplayButton->setToolTip("Resume replay");
+            return;
+        }
+        if (tripTrack->progress() >= 1.0)
+            tripTrack->setProgress(0.0);
+        tripReplayTimer->start();
+        tripReplayButton->setIcon(make_media_icon(MediaPause));
+        tripReplayButton->setToolTip("Pause replay");
+    });
+    QObject::connect(tripReplayTimer, &QTimer::timeout, [&]() {
+        const double next = tripTrack->progress() + 0.01;
+        if (next >= 1.0) {
+            tripTrack->setProgress(1.0);
+            tripReplayTimer->stop();
+            tripReplayButton->setIcon(make_media_icon(MediaPlay));
+            tripReplayButton->setToolTip("Replay track");
+        } else {
+            tripTrack->setProgress(next);
+        }
+    });
     refresh_trip_list();
 
     pages->addWidget(dashboardPage);
