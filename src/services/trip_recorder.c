@@ -313,6 +313,62 @@ int trip_recorder_load_points(const char *path, TripPoint *points, int capacity)
     return count;
 }
 
+int trip_recorder_export_gpx(const char *csv_path, const char *gpx_path)
+{
+    if (!csv_path || !gpx_path)
+        return -1;
+
+    FILE *csv = fopen(csv_path, "r");
+    if (!csv)
+        return -1;
+    FILE *gpx = fopen(gpx_path, "w");
+    if (!gpx) {
+        fclose(csv);
+        return -1;
+    }
+
+    char line[256];
+    if (!fgets(line, sizeof(line), csv)) {
+        fclose(csv);
+        fclose(gpx);
+        return -1;
+    }
+
+    fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+          "<gpx version=\"1.1\" creator=\"vehicle_ui\">\n"
+          "<trk><name>vehicle trip</name><trkseg>\n", gpx);
+
+    int count = 0;
+    while (fgets(line, sizeof(line), csv) != NULL) {
+        char wall[TRIP_TIME_LEN];
+        double lat = 0.0;
+        double lon = 0.0;
+        long long utc = 0;
+        int ms = 0;
+        int quality = 0;
+        int satellites = 0;
+        double distance = 0.0;
+        if (sscanf(line, "%31[^,],%lf,%lf,%lld,%d,%d,%d,%lf",
+                   wall, &lat, &lon, &utc, &ms, &quality,
+                   &satellites, &distance) != 8)
+            continue;
+        if (fprintf(gpx, "<trkpt lat=\"%.7f\" lon=\"%.7f\"></trkpt>\n",
+                    lat, lon) < 0) {
+            fclose(csv);
+            fclose(gpx);
+            return -1;
+        }
+        ++count;
+    }
+
+    fputs("</trkseg></trk>\n</gpx>\n", gpx);
+    const int write_failed = ferror(gpx);
+    fclose(csv);
+    if (fclose(gpx) != 0 || write_failed)
+        return -1;
+    return count;
+}
+
 double trip_recorder_distance_km(const TripRecorder *recorder)
 {
     return recorder ? recorder->distance_km : 0.0;

@@ -109,6 +109,18 @@ int main(void)
     CHECK(points[2].lat > points[0].lat);
     CHECK(trip_recorder_load_points(saved_path, points, 2) == 2);
 
+    char gpx_path[TRIP_RECORDER_PATH_LEN];
+    snprintf(gpx_path, sizeof(gpx_path), "%s/export.gpx", dir);
+    CHECK(trip_recorder_export_gpx(saved_path, gpx_path) == 3);
+    FILE *gpx = fopen(gpx_path, "r");
+    CHECK(gpx != NULL);
+    char gpx_data[4096];
+    const size_t gpx_len = fread(gpx_data, 1, sizeof(gpx_data) - 1, gpx);
+    gpx_data[gpx_len] = '\0';
+    fclose(gpx);
+    CHECK(strstr(gpx_data, "<trkpt") != NULL);
+    CHECK(strstr(gpx_data, "</gpx>") != NULL);
+
     char command[512];
     snprintf(command, sizeof(command), "rm -rf '%s'", dir);
     CHECK(system(command) == 0);

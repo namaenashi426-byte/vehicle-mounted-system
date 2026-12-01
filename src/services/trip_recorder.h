@@ -58,6 +58,10 @@ int trip_recorder_read_summary(const char *path, TripSummary *summary);
 /* 读取轨迹点到 points[0..capacity-1]；返回点数，-1 失败。 */
 int trip_recorder_load_points(const char *path, TripPoint *points, int capacity);
 
+/* 导出无时间字段的 GPX（避免把无日期的 GGA/本地时钟伪造成 UTC）；
+ * 返回写入点数，-1 失败。 */
+int trip_recorder_export_gpx(const char *csv_path, const char *gpx_path);
+
 double trip_recorder_distance_km(const TripRecorder *recorder);
 int trip_recorder_points(const TripRecorder *recorder);
 int trip_recorder_is_recording(const TripRecorder *recorder);

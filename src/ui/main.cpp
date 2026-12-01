@@ -76,6 +76,7 @@ extern "C" {
 #define VIDEO_TEST_FILE "/opt/vehicle/media/video_480_12fps.mp4"
 #define VIDEO_DIR        "/opt/vehicle/media"
 #define TRIP_DIR         "/opt/vehicle/data/trips"
+#define TRIP_EXPORT_DIR  "/opt/vehicle/data/exports"
 #define BACKLIGHT_BRIGHTNESS "/sys/class/backlight/backlight/brightness"
 #define BACKLIGHT_MAX        "/sys/class/backlight/backlight/max_brightness"
 
@@ -168,6 +169,7 @@ enum MediaIconType
     MediaRepeatOff,
     MediaVolumeMinus,
     MediaVolumePlus,
+    MediaExport,
 };
 
 static QIcon make_media_icon(MediaIconType type)
@@ -229,6 +231,13 @@ static QIcon make_media_icon(MediaIconType type)
             painter.setPen(QPen(QColor("#eef6fc"), 3));
             painter.drawLine(QPointF(7, 25), QPointF(25, 7));
         }
+    } else if (type == MediaExport) {
+        painter.setPen(QPen(QColor("#eef6fc"), 2.5));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawLine(QPointF(16, 5), QPointF(16, 21));
+        painter.drawLine(QPointF(10, 15), QPointF(16, 21));
+        painter.drawLine(QPointF(22, 15), QPointF(16, 21));
+        painter.drawLine(QPointF(7, 26), QPointF(25, 26));
     } else if (type == MediaVolumeMinus || type == MediaVolumePlus) {
         painter.setPen(QPen(QColor("#eef6fc"), 3));
         painter.setBrush(Qt::NoBrush);
@@ -1547,6 +1556,14 @@ int main(int argc, char *argv[])
     QHBoxLayout* tripHeader = new QHBoxLayout;
     QLabel* tripTitle = new QLabel("TRIP HISTORY");
     tripTitle->setObjectName("pageTitle");
+    QPushButton* tripExportButton = new QPushButton;
+    tripExportButton->setObjectName("miniStep");
+    tripExportButton->setIcon(make_media_icon(MediaExport));
+    tripExportButton->setIconSize(QSize(18, 18));
+    tripExportButton->setFixedSize(36, 36);
+    tripExportButton->setFocusPolicy(Qt::NoFocus);
+    tripExportButton->setToolTip("Export selected trip to GPX");
+    tripExportButton->setEnabled(false);
     QPushButton* tripReplayButton = new QPushButton;
     tripReplayButton->setObjectName("miniStep");
     tripReplayButton->setIcon(make_media_icon(MediaPlay));
@@ -1563,6 +1580,7 @@ int main(int argc, char *argv[])
     tripRefresh->setToolTip("Refresh trip list");
     tripHeader->addWidget(tripTitle);
     tripHeader->addStretch();
+    tripHeader->addWidget(tripExportButton);
     tripHeader->addWidget(tripReplayButton);
     tripHeader->addWidget(tripRefresh);
     tripLayout->addLayout(tripHeader);
@@ -1615,6 +1633,9 @@ int main(int argc, char *argv[])
     tripSummaryLayout->addStretch();
     tripBody->addWidget(tripSummaryCard, 1);
     tripLayout->addLayout(tripBody, 1);
+    QLabel* tripExportStatus = new QLabel;
+    tripExportStatus->setObjectName("infoText");
+    tripLayout->addWidget(tripExportStatus);
 
     auto update_trip_summary = [&]() {
         QListWidgetItem* item = tripList->currentItem();
@@ -1628,6 +1649,8 @@ int main(int argc, char *argv[])
             tripTrack->setPoints(QVector<QPointF>());
             reset_trip_replay();
             tripReplayButton->setEnabled(false);
+            tripExportButton->setEnabled(false);
+            tripExportStatus->clear();
             return;
         }
 
@@ -1643,6 +1666,8 @@ int main(int argc, char *argv[])
             tripTrack->setPoints(QVector<QPointF>());
             reset_trip_replay();
             tripReplayButton->setEnabled(false);
+            tripExportButton->setEnabled(false);
+            tripExportStatus->clear();
             return;
         }
         tripPointsValue->setText(QString("%1 points").arg(summary.points));
@@ -1665,6 +1690,8 @@ int main(int argc, char *argv[])
         tripTrack->setPoints(polyline);
         reset_trip_replay();
         tripReplayButton->setEnabled(tripTrack->hasTrack());
+        tripExportButton->setEnabled(tripTrack->hasTrack());
+        tripExportStatus->clear();
     };
 
     auto refresh_trip_list = [&]() {
@@ -1692,6 +1719,23 @@ int main(int argc, char *argv[])
     };
     QObject::connect(tripList, &QListWidget::itemSelectionChanged, update_trip_summary);
     QObject::connect(tripRefresh, &QPushButton::clicked, refresh_trip_list);
+    QObject::connect(tripExportButton, &QPushButton::clicked, [&]() {
+        QListWidgetItem* item = tripList->currentItem();
+        if (!item) return;
+        const QString source = item->data(Qt::UserRole).toString();
+        QDir().mkpath(TRIP_EXPORT_DIR);
+        const QString target = QString("%1/%2.gpx")
+            .arg(TRIP_EXPORT_DIR)
+            .arg(QFileInfo(source).completeBaseName());
+        const int count = trip_recorder_export_gpx(
+            source.toLocal8Bit().constData(),
+            target.toLocal8Bit().constData());
+        if (count < 0)
+            tripExportStatus->setText("EXPORT FAILED");
+        else
+            tripExportStatus->setText(
+                QString("Exported %1 points → %2").arg(count).arg(target));
+    });
     QObject::connect(tripReplayButton, &QPushButton::clicked, [&]() {
         if (!tripTrack->hasTrack()) return;
         if (tripReplayTimer->isActive()) {
