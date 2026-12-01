@@ -1,5 +1,5 @@
 /*
- * Qt 车机界面入口：创建控件、连接用户操作、周期刷新车辆数据，并管理 aplay 子进程。
+ * Qt 车机界面入口：创建控件、连接用户操作、周期刷新车辆数据，并管理媒体播放。
  *
  * 结构：
  *   QHBoxLayout
@@ -11,8 +11,8 @@
  *                 ├── Media：Audio/Video 两个视图
  *                 └── Settings：占位
  *
- * 阅读顺序：main 初始化/布局 -> 音频回调 -> change_volume -> aboutToQuit。
- * UI 在主线程，串口读取在 GPS 线程，播放交给 aplay 进程。
+ * 阅读顺序：main 初始化/布局 -> 音频状态与播放 -> 视频固定全屏输出 -> aboutToQuit。
+ * UI 在主线程，串口读取在 GPS 线程，音频/视频统一交给 QMediaPlayer。
  */
 
 #include <QApplication>
@@ -46,7 +46,6 @@
 #include <QMediaContent>
 #include <QMediaPlayer>
 #include <QUrl>
-#include <QVideoWidget>
 #include <QAbstractVideoSurface>
 #include <QVideoFrame>
 #include <QImage>
@@ -70,7 +69,6 @@ extern "C" {
 #define WINDOW_HEIGHT    600
 #define WINDOW_WIDTH     1024
 #define TIMING_UI        100
-#define AUDIO_COMMAND    "aplay"
 #define AUDIO_DIR        "/opt/vehicle/media"
 #define AUDIO_TEST_FILE  "/opt/vehicle/media/test.wav"
 #define VIDEO_TEST_FILE "/opt/vehicle/media/video_480_12fps.mp4"
@@ -90,6 +88,7 @@ static void request_exit_signal(int)
  *   Idle      —— 没有播放，按钮显示 Play
  *   Starting  —— 已加载媒体，等待 Playing
  *   Playing   —— QMediaPlayer 正在播放
+ *   Paused    —— 已暂停，保留位置
  *   Stopping  —— 已请求 stop
  *   Error     —— 加载/播放失败，按钮恢复 Play
  */
@@ -559,8 +558,8 @@ int main(int argc, char *argv[])
     
     
     /*
-     * 播放列表是 UI 侧状态，不改变底层 aplay 的职责。
-     * currentTrack 指向 playlist 的当前条目；pendingTrack 用于“切歌时先终止旧进程”的过渡。
+     * 播放列表是 UI 侧状态；currentTrack 指向 playlist 当前条目。
+     * 播放源由 QMediaPlayer 统一加载，不再维护子进程过渡状态。
      */
     QVector<AudioTrack> playlist = scan_audio_tracks();
     int currentTrack = 0;
@@ -571,9 +570,6 @@ int main(int argc, char *argv[])
         }
     }
     AudioRepeatMode repeatMode = AUDIO_REPEAT_ALL;
-    bool manualStop = false;
-    int pendingTrack = -1;
-    bool processFailed = false;
     bool shuttingDown = false;         // 退出清理必须先禁止 finished 自动续播
 
     QWidget window;
@@ -1076,8 +1072,8 @@ int main(int argc, char *argv[])
     videoLayout->addLayout(videoHeader);
 
     /*
-     * Video 视图只做“视频库/封面/入口”，实际画面在固定全屏输出窗口。
-     * 不在播放中把 QVideoWidget 从页面搬到全屏，从根源避开 surface 迁移。
+     * Video 视图只做视频库/封面/入口，实际画面在固定全屏 VideoCanvas。
+     * 不把正在播放的视频控件在页面和全屏之间迁移。
      */
     QHBoxLayout* videoBody = new QHBoxLayout;
     videoBody->setSpacing(14);
@@ -1234,9 +1230,8 @@ int main(int argc, char *argv[])
     /* ======================== 音频与数据 ======================== */
 
     /*
-     * 音频和视频共用同一个 QMediaPlayer。
-     * aplay 与 QMediaPlayer 同时走 ALSA 会争用声卡；统一后端后，
-     * 切换前只要 stop 当前源，就不会再出现 Device or resource busy。
+     * 音频和视频共用同一个 QMediaPlayer，视频固定输出到 DropVideoSurface。
+     * 同一时间只有一个媒体源，切换前 stop 当前源，避免声卡争用。
      */
     QMediaPlayer* mediaPlayer = new QMediaPlayer(&window);
     mediaPlayer->setVideoOutput(videoSurface);
@@ -1341,9 +1336,6 @@ int main(int argc, char *argv[])
         if (playlist.isEmpty()) return;
         mediaIsVideo = false;
         fullscreenWindow->hide();
-        manualStop = false;
-        pendingTrack = -1;
-        processFailed = false;
         global_audio_state = AudioStarting;
         set_play_icon(true);
         update_track_ui();
@@ -1353,15 +1345,9 @@ int main(int argc, char *argv[])
         mediaPlayer->play();
     };
 
-    auto request_audio_stop = [&]() {
-        global_audio_state = AudioStopping;
-        set_audio_status("Stopping");
-        mediaPlayer->stop();
-    };
-
     /*
      * 切歌：同一个 QMediaPlayer 先停止再加载新曲目；
-     * 不再等待 aplay 进程退出，也不存在两个播放器抢声卡。
+     * 同一时间只有一个媒体源，不会出现两个播放器抢声卡。
      */
     auto skip_to_track = [&](int index) {
         if (playlist.isEmpty()) return;
@@ -1508,10 +1494,9 @@ int main(int argc, char *argv[])
     /* ======================== 视频播放 ======================== */
 
     /*
-     * 视频与音频共用 mediaPlayer，不再创建第二个 QMediaPlayer。
-     * 当前样片固定为 480×270/12fps：QVideoWidget 的 QPainterVideoSurface
-     * 同一时间只接受一帧在途，低分辨率 24fps 会因 ready=false 繁忙拒帧；
-     * 12fps 给 paintEvent 留出足够余量。
+     * 视频与音频共用 mediaPlayer，视频输出固定到 DropVideoSurface。
+     * 不使用 QVideoWidget/QPainterVideoSurface 的 ready 单帧握手，
+     * 繁忙帧在自定义 surface 内直接丢弃，不再升级为管道错误。
      */
     bool videoFullscreen = false;
     QTimer fsControlsTimer;
@@ -1829,8 +1814,6 @@ int main(int argc, char *argv[])
     /* 退出时先停媒体，再释放 GPS/配置。 */
     QObject::connect(&qt_app, &QCoreApplication::aboutToQuit, [&]() {
         shuttingDown = true;
-        pendingTrack = -1;
-        manualStop = true;
         stop_video();
     });
 
@@ -2045,11 +2028,6 @@ int main(int argc, char *argv[])
         "  background-color: #3ea6ff;"
         "  color: #04121f;"
         "  border-color: #3ea6ff;"
-        "}"
-        "QVideoWidget#videoSurface {"
-        "  background-color: #000000;"
-        "  border: 1px solid #223447;"
-        "  border-radius: 12px;"
         "}"
         "QLabel#videoPoster {"
         "  background: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
