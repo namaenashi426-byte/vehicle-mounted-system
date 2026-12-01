@@ -168,6 +168,18 @@ enum MediaIconType
     MediaVolumePlus,
 };
 
+/* 大圆距离，单位 km；只用于行程累计，不承担地图投影。 */
+static double haversine_km(double lat1, double lon1, double lat2, double lon2)
+{
+    const double rad = M_PI / 180.0;
+    const double dLat = (lat2 - lat1) * rad;
+    const double dLon = (lon2 - lon1) * rad;
+    const double a = std::sin(dLat / 2) * std::sin(dLat / 2) +
+        std::cos(lat1 * rad) * std::cos(lat2 * rad) *
+        std::sin(dLon / 2) * std::sin(dLon / 2);
+    return 6371.0088 * 2.0 * std::atan2(std::sqrt(a), std::sqrt(1.0 - a));
+}
+
 static QIcon make_media_icon(MediaIconType type)
 {
     QPixmap pixmap(32, 32);
@@ -906,7 +918,37 @@ int main(int argc, char *argv[])
     healthLayout->addWidget(healthStatus);
     healthLayout->addWidget(warningLabel);
 
+    /*
+     * GPS/Trip 卡只展示 app_step 已经取到的定位和本次运行累计距离；
+     * 不是地图，也没有把无日期 GGA 伪造成完整时间戳。
+     */
+    QFrame* gpsCard = new QFrame;
+    gpsCard->setObjectName("card");
+    gpsCard->setFixedHeight(112);
+    QVBoxLayout* gpsCardLayout = new QVBoxLayout(gpsCard);
+    gpsCardLayout->setContentsMargins(16, 12, 16, 12);
+    gpsCardLayout->setSpacing(3);
+    QLabel* gpsCardTitle = new QLabel("GPS / TRIP");
+    gpsCardTitle->setObjectName("cardTitle");
+    QLabel* gpsFixLabel = new QLabel("NO FIX");
+    gpsFixLabel->setObjectName("modeText");
+    QLabel* gpsCoordLabel = new QLabel("--");
+    gpsCoordLabel->setObjectName("infoText");
+    QLabel* gpsTripLabel = new QLabel("0.00 km · 0 points");
+    gpsTripLabel->setObjectName("infoText");
+    gpsCardLayout->addWidget(gpsCardTitle);
+    gpsCardLayout->addWidget(gpsFixLabel);
+    gpsCardLayout->addWidget(gpsCoordLabel);
+    gpsCardLayout->addWidget(gpsTripLabel);
+
+    double tripKm = 0.0;
+    int tripPoints = 0;
+    bool haveTripPoint = false;
+    double lastLat = 0.0;
+    double lastLon = 0.0;
+
     rightColumn->addWidget(mediaCard, 1);
+    rightColumn->addWidget(gpsCard, 0);
     rightColumn->addWidget(healthCard, 0);
 
     dashRoot->addLayout(leftColumn, 2);
@@ -1578,6 +1620,8 @@ int main(int argc, char *argv[])
             coolantMeta->setText("COOLANT --");
             fuelMeta->setText("FUEL --");
             gpsChip->setText("GPS · UNKNOWN");
+            gpsFixLabel->setText("UNKNOWN");
+            gpsCoordLabel->setText("--");
             gauge->setValue(0);
             return;
         }
@@ -1606,9 +1650,32 @@ int main(int argc, char *argv[])
 
         if (app.fix.valid) {
             gpsChip->setText("GPS · FIX");
+            gpsFixLabel->setText(
+                QString("FIX · %1 SAT").arg(app.fix.satellites));
+            gpsCoordLabel->setText(
+                QString("%1, %2")
+                    .arg(app.fix.lat, 0, 'f', 5)
+                    .arg(app.fix.lon, 0, 'f', 5));
+
+            if (app.gps_updated) {
+                if (haveTripPoint)
+                    tripKm += haversine_km(lastLat, lastLon,
+                                           app.fix.lat, app.fix.lon);
+                lastLat = app.fix.lat;
+                lastLon = app.fix.lon;
+                haveTripPoint = true;
+                if (app.fix.fix_quality > 0)
+                    ++tripPoints;
+            }
         } else {
             gpsChip->setText("GPS · NO FIX");
+            gpsFixLabel->setText("NO FIX");
+            gpsCoordLabel->setText("--");
         }
+        gpsTripLabel->setText(
+            QString("%1 km · %2 points")
+                .arg(tripKm, 0, 'f', 2)
+                .arg(tripPoints));
 
         const QString warnings =
             QString(app_warnings_parse(static_cast<WarningFlag>(app_get_warnings())));
