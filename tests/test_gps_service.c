@@ -22,6 +22,27 @@ static long long monotonic_ms(void)
     return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
+static void write_sentence(int fd, const char *body)
+{
+    unsigned int sum = 0;
+    for (const char *p = body; *p; ++p)
+        sum ^= (unsigned char)*p;
+    char line[256];
+    const int length = snprintf(line, sizeof(line), "$%s*%02X\r\n", body, sum);
+    CHECK(write(fd, line, (size_t)length) == length);
+}
+
+static int wait_for_fix(GpsService *gps, GpsFix *fix, int timeout_ms)
+{
+    const long long deadline = monotonic_ms() + timeout_ms;
+    while (monotonic_ms() < deadline) {
+        if (gps_service_get(gps, fix) == DATA_GET)
+            return 1;
+        usleep(10000);
+    }
+    return 0;
+}
+
 int main(void)
 {
     /* 伪终端替代 UART，验证实际 read/termios/线程/队列，不访问 /dev/ttymxc5。 */
@@ -53,6 +74,24 @@ int main(void)
         usleep(10000);
     }
     CHECK(received && fix.valid && fix.utc_millisecond == 250);
+
+    /* RMC 先到，下一句 GGA 应合并日期/速度。 */
+    write_sentence(master,
+        "GPRMC,123520.00,A,4807.038,N,01131.000,E,022.4,084.4,230326,003.1,W");
+    usleep(20000);
+    write_sentence(master,
+        "GPGGA,123520.00,4807.038,N,01131.000,E,1,08,0.9,0,M,0,M,,");
+    CHECK(wait_for_fix(&gps, &fix, 2000));
+    CHECK(fix.valid && fix.has_date);
+    CHECK(fix.year == 2026 && fix.month == 3 && fix.day == 23);
+    CHECK(fix.speed_kmh > 41.4 && fix.speed_kmh < 41.6);
+
+    /* RMC 超过 3 秒未更新：新 GGA 不能再合并旧日期/速度。 */
+    usleep(3200000);
+    write_sentence(master,
+        "GPGGA,123523.00,4807.038,N,01131.000,E,1,08,0.9,0,M,0,M,,");
+    CHECK(wait_for_fix(&gps, &fix, 2000));
+    CHECK(fix.valid && !fix.has_date && fix.speed_kmh == 0.0);
     long long stop_start = monotonic_ms();
     gps_service_stop(&gps);
     CHECK(monotonic_ms() - stop_start < 1800);

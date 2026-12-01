@@ -46,6 +46,11 @@ int main(void)
     fix.satellites = 8;
     fix.lat = 39.9042;
     fix.lon = 116.4074;
+    fix.utc_time = 123519;
+    fix.has_date = 1;
+    fix.year = 2026;
+    fix.month = 3;
+    fix.day = 23;
     CHECK(trip_recorder_add(&recorder, &fix) == 1);
 
     /* 同一位置漂移不足 1m：不重复写点。 */
@@ -122,6 +127,8 @@ int main(void)
     CHECK(summary.distance_km > 2.0);
     CHECK(summary.first_wall[0] != '\0');
     CHECK(summary.last_wall[0] != '\0');
+    CHECK(strstr(summary.first_gps, "2026-03-23") != NULL);
+    CHECK(strstr(summary.last_gps, "UTC") != NULL);
 
     TripPoint points[8];
     CHECK(trip_recorder_load_points(saved_path, points, 8) == 3);
@@ -139,6 +146,7 @@ int main(void)
     gpx_data[gpx_len] = '\0';
     fclose(gpx);
     CHECK(strstr(gpx_data, "<trkpt") != NULL);
+    CHECK(strstr(gpx_data, "<time>2026-03-23T12:35:19Z</time>") != NULL);
     CHECK(strstr(gpx_data, "</gpx>") != NULL);
 
     char command[512];

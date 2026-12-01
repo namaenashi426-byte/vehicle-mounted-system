@@ -25,7 +25,7 @@ ctest --test-dir /tmp/vehicle-host-tests --output-on-failure -V
 | trip_recorder | 文件创建、有效点写入、1m 去重、无效点忽略、距离范围 | 真实 GPS 漂移、长时间文件增长、掉电写损 |
 | audio_mixer | 真实音量实现配内存控件；两路联动、五个位置的部分写失败、逐声道恢复、恢复失败、只读查询、空列表/缺控件 | 板上 ALSA 控件、耳机/喇叭实际响度、触摸时序 |
 | settings | 往返、CRLF、旧键兼容、新键优先、两路音量取较小值迁移、同步/rename 失败、临时文件回收 | 开发板文件系统掉电行为 |
-| gps_service | 伪终端字节流、跨 read、非阻塞取数、停止时限、重复启停、mutex 正确销毁 | 板端 UART 电气连接/硬件驱动 |
+| gps_service | 伪终端字节流、跨 read、非阻塞取数、GGA+RMC 合并、RMC 3 秒过期、停止时限、重复启停、mutex 正确销毁 | 板端 UART 电气连接/真实接收机时序 |
 | app_startup | 配置重开失败、字面 `%` 输出、缺失配置默认值、GPS 可选路径 | Qt、显示和实际硬件初始化 |
 
 故障注入只链接到测试目标。`--wrap=fsync/rename/fopen/fclose/pthread_mutex_destroy` 不进入生产二进制。伪终端由测试创建和回收。
