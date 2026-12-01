@@ -54,6 +54,7 @@
 #include <QMutex>
 #include <QFont>
 #include <QMouseEvent>
+#include <QTouchEvent>
 
 #include <cmath>
 #include <csignal>
@@ -368,16 +369,50 @@ private:
 class ClickableVideoCanvas : public VideoCanvas
 {
 public:
-    explicit ClickableVideoCanvas(QWidget* parent = nullptr) : VideoCanvas(parent) {}
+    explicit ClickableVideoCanvas(QWidget* parent = nullptr) : VideoCanvas(parent)
+    {
+        setAttribute(Qt::WA_AcceptTouchEvents, true);
+    }
     std::function<void()> onClick;
     std::function<void()> onDoubleClick;
     std::function<void()> onLongPress;
     std::function<void()> onLongPressEnd;
     std::function<void(int dx)> onSwipe;
+    std::function<void(int x, int dy)> onVerticalSwipe;
 
 protected:
+    bool event(QEvent* event) override
+    {
+        /* 多指触摸不参与单击/滑动判断；Qt 仍可能合成鼠标事件。 */
+        if (event->type() == QEvent::TouchBegin ||
+            event->type() == QEvent::TouchUpdate) {
+            QTouchEvent* touch = static_cast<QTouchEvent*>(event);
+            if (touch->touchPoints().size() > 1) {
+                m_multiTouch = true;
+                m_pressed = false;
+                event->accept();
+                return true;
+            }
+            if (m_multiTouch) {
+                event->accept();
+                return true;
+            }
+        } else if (event->type() == QEvent::TouchEnd) {
+            if (m_multiTouch) {
+                m_multiTouch = false;
+                event->accept();
+                return true;
+            }
+        }
+        return QWidget::event(event);
+    }
+
     void mousePressEvent(QMouseEvent* event) override
     {
+        if (m_multiTouch) {
+            event->accept();
+            return;
+        }
         m_pressed = true;
         m_longPress = false;
         m_pressPos = event->pos();
@@ -398,8 +433,8 @@ protected:
     {
         const bool wasPressed = m_pressed;
         m_pressed = false;
-        if (!wasPressed) {
-            QWidget::mouseReleaseEvent(event);
+        if (!wasPressed || m_multiTouch) {
+            event->accept();
             return;
         }
         if (m_longPress) {
@@ -408,15 +443,27 @@ protected:
             return;
         }
         const int dx = event->pos().x() - m_pressPos.x();
-        if (qAbs(dx) >= 40) {
+        const int dy = event->pos().y() - m_pressPos.y();
+        if (qAbs(dx) >= 40 && qAbs(dx) > qAbs(dy)) {
             if (onSwipe) onSwipe(dx);
-        } else if (onClick) {
-            onClick();
+            return;
         }
+        if (qAbs(dy) >= 40 && qAbs(dy) > qAbs(dx)) {
+            if (onVerticalSwipe) onVerticalSwipe(event->pos().x(), dy);
+            return;
+        }
+
+        /* 延迟单击，给双击留出判断窗口。 */
+        const int generation = ++m_tapGeneration;
+        QTimer::singleShot(260, this, [this, generation]() {
+            if (generation == m_tapGeneration && onClick)
+                onClick();
+        });
     }
 
     void mouseDoubleClickEvent(QMouseEvent* event) override
     {
+        ++m_tapGeneration;              // 取消刚排队的单击
         if (onDoubleClick) onDoubleClick();
         event->accept();
     }
@@ -425,6 +472,8 @@ private:
     QPoint m_pressPos;
     bool m_pressed = false;
     bool m_longPress = false;
+    bool m_multiTouch = false;
+    int m_tapGeneration = 0;
 };
 
 /* QSlider 默认点击沟槽只做 pageStep；这里点击任意位置直接跳到对应值。 */
@@ -1413,8 +1462,14 @@ int main(int argc, char *argv[])
         "color: #04121f; background: #5ce1a4; border-radius: 8px;"
         "padding: 2px 8px; font-weight: 700;");
     fsRateLabel->hide();
+    QLabel* fsGestureLabel = new QLabel;
+    fsGestureLabel->setStyleSheet(
+        "color: #04121f; background: #eef6fc; border-radius: 8px;"
+        "padding: 2px 8px; font-weight: 700;");
+    fsGestureLabel->hide();
     QHBoxLayout* fsHeaderRow = new QHBoxLayout;
     fsHeaderRow->addWidget(fsFileName);
+    fsHeaderRow->addWidget(fsGestureLabel);
     fsHeaderRow->addStretch();
     fsHeaderRow->addWidget(fsRateLabel);
     QHBoxLayout* fullscreenControls = new QHBoxLayout;
@@ -2695,6 +2750,26 @@ int main(int argc, char *argv[])
         if (set_volume_live(settingsVolume->value()))
             save_volume();
     });
+
+    fullscreenVideo->onVerticalSwipe = [&](int x, int dy) {
+        if (!mediaIsVideo) return;
+        const int delta = -dy / 5;
+        if (x < fullscreenVideo->width() / 2) {
+            const int target = qBound(15, app.settings.brightness + delta, 100);
+            apply_brightness(target);
+            fsGestureLabel->setText(
+                QString("BRIGHTNESS %1%").arg(target));
+        } else {
+            const int target = qBound(0, app.settings.volume_headphone + delta, 100);
+            if (set_volume_live(target))
+                save_volume();
+            fsGestureLabel->setText(
+                QString("VOLUME %1%").arg(target));
+        }
+        show_fs_controls();
+        fsGestureLabel->show();
+        QTimer::singleShot(1200, fsGestureLabel, [&]() { fsGestureLabel->hide(); });
+    };
 
     QObject::connect(dashVolPlus, &QPushButton::clicked, [&]() { change_volume(5); });
     QObject::connect(dashVolMinus, &QPushButton::clicked, [&]() { change_volume(-5); });
