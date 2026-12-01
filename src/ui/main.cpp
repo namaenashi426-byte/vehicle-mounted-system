@@ -97,7 +97,6 @@ typedef enum {
     AudioStarting,
     AudioPlaying,
     AudioPaused,
-    AudioStopping,
     AudioError,
 } AudioState;
 
@@ -148,11 +147,8 @@ enum MediaIconType
 {
     MediaPlay,
     MediaPause,
-    MediaStop,
     MediaPrev,
     MediaNext,
-    MediaFullscreen,
-    MediaExitFullscreen,
     MediaClose,
     MediaReplay,
     MediaRepeat,
@@ -179,8 +175,6 @@ static QIcon make_media_icon(MediaIconType type)
     } else if (type == MediaPause) {
         painter.drawRoundedRect(QRectF(9, 8, 4, 16), 1, 1);
         painter.drawRoundedRect(QRectF(19, 8, 4, 16), 1, 1);
-    } else if (type == MediaStop) {
-        painter.drawRoundedRect(QRectF(9, 9, 14, 14), 1, 1);
     } else if (type == MediaPrev) {
         painter.drawRoundedRect(QRectF(7, 8, 3, 16), 1, 1);
         QPolygonF triangle;
@@ -191,32 +185,6 @@ static QIcon make_media_icon(MediaIconType type)
         triangle << QPointF(8, 8) << QPointF(21, 16) << QPointF(8, 24);
         painter.drawPolygon(triangle);
         painter.drawRoundedRect(QRectF(22, 8, 3, 16), 1, 1);
-    } else if (type == MediaFullscreen) {
-        painter.setPen(QPen(QColor("#eef6fc"), 3));
-        painter.setBrush(Qt::NoBrush);
-        painter.drawLine(QPointF(6, 13), QPointF(6, 6));
-        painter.drawLine(QPointF(6, 6), QPointF(13, 6));
-        painter.drawLine(QPointF(19, 6), QPointF(26, 6));
-        painter.drawLine(QPointF(26, 6), QPointF(26, 13));
-        painter.drawLine(QPointF(26, 19), QPointF(26, 26));
-        painter.drawLine(QPointF(26, 26), QPointF(19, 26));
-        painter.drawLine(QPointF(13, 26), QPointF(6, 26));
-        painter.drawLine(QPointF(6, 26), QPointF(6, 19));
-    } else if (type == MediaExitFullscreen) {
-        painter.setPen(QPen(QColor("#eef6fc"), 3));
-        painter.setBrush(Qt::NoBrush);
-        painter.drawLine(QPointF(7, 7), QPointF(14, 14));
-        painter.drawLine(QPointF(14, 14), QPointF(14, 8));
-        painter.drawLine(QPointF(14, 14), QPointF(8, 14));
-        painter.drawLine(QPointF(25, 7), QPointF(18, 14));
-        painter.drawLine(QPointF(18, 14), QPointF(18, 8));
-        painter.drawLine(QPointF(18, 14), QPointF(24, 14));
-        painter.drawLine(QPointF(7, 25), QPointF(14, 18));
-        painter.drawLine(QPointF(14, 18), QPointF(14, 24));
-        painter.drawLine(QPointF(14, 18), QPointF(8, 18));
-        painter.drawLine(QPointF(25, 25), QPointF(18, 18));
-        painter.drawLine(QPointF(18, 18), QPointF(18, 24));
-        painter.drawLine(QPointF(18, 18), QPointF(24, 18));
     } else if (type == MediaClose) {
         painter.setPen(QPen(QColor("#eef6fc"), 3));
         painter.setBrush(Qt::NoBrush);
@@ -1351,7 +1319,7 @@ int main(int argc, char *argv[])
      */
     auto skip_to_track = [&](int index) {
         if (playlist.isEmpty()) return;
-        if (global_audio_state == AudioStarting || global_audio_state == AudioStopping) return;
+        if (global_audio_state == AudioStarting) return;
         if (index < 0) index = playlist.size() - 1;
         if (index >= playlist.size()) index = 0;
 
@@ -1469,8 +1437,7 @@ int main(int argc, char *argv[])
                 set_audio_status("Playing");
                 break;
             case AudioStarting:
-            case AudioStopping:
-                /* 过渡态忽略重复点击，避免重复 start/stop 竞态 */
+                /* 过渡态忽略重复点击，避免重复 start 竞态 */
                 break;
         }
     };
