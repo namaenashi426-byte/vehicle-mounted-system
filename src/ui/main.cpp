@@ -363,6 +363,80 @@ protected:
     }
 };
 
+/* 无底图的轨迹预览：只把经纬度按边界缩放成折线，不冒充地图。 */
+class TrackView : public QWidget
+{
+public:
+    explicit TrackView(QWidget* parent = nullptr) : QWidget(parent)
+    {
+        setMinimumHeight(180);
+    }
+
+    void setPoints(const QVector<QPointF>& points)
+    {
+        m_points = points;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.fillRect(rect(), QColor("#0c1620"));
+        painter.setPen(QPen(QColor("#1d2f3f"), 1));
+        for (int x = 20; x < width(); x += 40)
+            painter.drawLine(x, 0, x, height());
+        for (int y = 20; y < height(); y += 40)
+            painter.drawLine(0, y, width(), y);
+
+        if (m_points.size() < 2) {
+            painter.setPen(QColor("#5e7488"));
+            painter.drawText(rect(), Qt::AlignCenter,
+                             m_points.isEmpty() ? "NO GPS POINTS" : "NEED 2+ POINTS");
+            return;
+        }
+
+        double minLat = m_points[0].y();
+        double maxLat = minLat;
+        double minLon = m_points[0].x();
+        double maxLon = minLon;
+        for (const QPointF& p : m_points) {
+            minLat = qMin(minLat, p.y());
+            maxLat = qMax(maxLat, p.y());
+            minLon = qMin(minLon, p.x());
+            maxLon = qMax(maxLon, p.x());
+        }
+        const double spanLat = qMax(maxLat - minLat, 1e-6);
+        const double spanLon = qMax(maxLon - minLon, 1e-6);
+        const double margin = 22.0;
+        const double scaleX = (width() - margin * 2.0) / spanLon;
+        const double scaleY = (height() - margin * 2.0) / spanLat;
+        const double scale = qMin(scaleX, scaleY);
+        const double offsetX = (width() - spanLon * scale) / 2.0;
+        const double offsetY = (height() - spanLat * scale) / 2.0;
+
+        QPolygonF poly;
+        for (const QPointF& p : m_points) {
+            poly << QPointF(
+                offsetX + (p.x() - minLon) * scale,
+                height() - (offsetY + (p.y() - minLat) * scale));
+        }
+
+        painter.setPen(QPen(QColor("#3ea6ff"), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPolyline(poly);
+        painter.setPen(QPen(QColor("#5ce1a4"), 2));
+        painter.setBrush(QColor("#5ce1a4"));
+        painter.drawEllipse(poly.first(), 5, 5);
+        painter.setPen(QPen(QColor("#ff7a7a"), 2));
+        painter.setBrush(QColor("#ff7a7a"));
+        painter.drawEllipse(poly.last(), 5, 5);
+    }
+
+private:
+    QVector<QPointF> m_points;
+};
+
 
 /* ======================== 速度弧 ======================== */
 
@@ -1484,12 +1558,17 @@ int main(int argc, char *argv[])
     QLabel* tripPathValue = new QLabel;
     tripPathValue->setObjectName("infoText");
     tripPathValue->setWordWrap(true);
+    QLabel* tripTrackCaption = new QLabel("TRACK PREVIEW · no basemap");
+    tripTrackCaption->setObjectName("eyebrow");
+    TrackView* tripTrack = new TrackView;
     tripSummaryLayout->addWidget(tripFileLabel);
     tripSummaryLayout->addWidget(tripPointsValue);
     tripSummaryLayout->addWidget(tripDistanceValue);
     tripSummaryLayout->addWidget(tripStartValue);
     tripSummaryLayout->addWidget(tripEndValue);
     tripSummaryLayout->addWidget(tripPathValue);
+    tripSummaryLayout->addWidget(tripTrackCaption);
+    tripSummaryLayout->addWidget(tripTrack, 1);
     tripSummaryLayout->addStretch();
     tripBody->addWidget(tripSummaryCard, 1);
     tripLayout->addLayout(tripBody, 1);
@@ -1503,6 +1582,7 @@ int main(int argc, char *argv[])
             tripStartValue->setText("START --");
             tripEndValue->setText("END --");
             tripPathValue->setText(QString("Directory: ") + TRIP_DIR);
+            tripTrack->setPoints(QVector<QPointF>());
             return;
         }
 
@@ -1515,6 +1595,7 @@ int main(int argc, char *argv[])
             tripDistanceValue->setText("--");
             tripStartValue->setText("START --");
             tripEndValue->setText("END --");
+            tripTrack->setPoints(QVector<QPointF>());
             return;
         }
         tripPointsValue->setText(QString("%1 points").arg(summary.points));
@@ -1524,6 +1605,17 @@ int main(int argc, char *argv[])
             summary.points > 0 ? QString(summary.first_wall) : "--"));
         tripEndValue->setText(QString("END %1").arg(
             summary.points > 0 ? QString(summary.last_wall) : "--"));
+
+        QVector<TripPoint> points(qMax(1, summary.points));
+        const int count = trip_recorder_load_points(
+            path.toLocal8Bit().constData(), points.data(), points.size());
+        QVector<QPointF> polyline;
+        if (count > 0) {
+            polyline.reserve(count);
+            for (int i = 0; i < count; ++i)
+                polyline.append(QPointF(points[i].lon, points[i].lat));
+        }
+        tripTrack->setPoints(polyline);
     };
 
     auto refresh_trip_list = [&]() {

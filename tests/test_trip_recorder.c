@@ -103,6 +103,12 @@ int main(void)
     CHECK(summary.first_wall[0] != '\0');
     CHECK(summary.last_wall[0] != '\0');
 
+    TripPoint points[8];
+    CHECK(trip_recorder_load_points(saved_path, points, 8) == 3);
+    CHECK(points[0].lat > 39.8 && points[0].lat < 40.0);
+    CHECK(points[2].lat > points[0].lat);
+    CHECK(trip_recorder_load_points(saved_path, points, 2) == 2);
+
     char command[512];
     snprintf(command, sizeof(command), "rm -rf '%s'", dir);
     CHECK(system(command) == 0);

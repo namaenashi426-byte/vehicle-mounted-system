@@ -276,6 +276,43 @@ int trip_recorder_read_summary(const char *path, TripSummary *summary)
     return 0;
 }
 
+int trip_recorder_load_points(const char *path, TripPoint *points, int capacity)
+{
+    if (!path || !points || capacity <= 0)
+        return -1;
+
+    FILE *file = fopen(path, "r");
+    if (!file)
+        return -1;
+
+    char line[256];
+    if (!fgets(line, sizeof(line), file)) {
+        fclose(file);
+        return -1;
+    }
+
+    int count = 0;
+    while (count < capacity && fgets(line, sizeof(line), file) != NULL) {
+        char wall[TRIP_TIME_LEN];
+        double lat = 0.0;
+        double lon = 0.0;
+        long long utc = 0;
+        int ms = 0;
+        int quality = 0;
+        int satellites = 0;
+        double distance = 0.0;
+        if (sscanf(line, "%31[^,],%lf,%lf,%lld,%d,%d,%d,%lf",
+                   wall, &lat, &lon, &utc, &ms, &quality,
+                   &satellites, &distance) != 8)
+            continue;
+        points[count].lat = lat;
+        points[count].lon = lon;
+        ++count;
+    }
+    fclose(file);
+    return count;
+}
+
 double trip_recorder_distance_km(const TripRecorder *recorder)
 {
     return recorder ? recorder->distance_km : 0.0;
