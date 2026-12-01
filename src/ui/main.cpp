@@ -1212,6 +1212,8 @@ int main(int argc, char *argv[])
     mediaPlayer->setVolume(50);
     bool mediaIsVideo = false;
     bool videoSeeking = false;
+    QTimer fsControlsTimer;
+    fsControlsTimer.setSingleShot(true);
 
     auto format_time = [](qint64 ms) {
         const qint64 seconds = qMax<qint64>(0, ms / 1000);
@@ -1257,10 +1259,13 @@ int main(int argc, char *argv[])
     QObject::connect(mediaPlayer, &QMediaPlayer::positionChanged,
                      [&](qint64) { update_video_progress(); });
     QObject::connect(fsProgress, &QSlider::sliderPressed, [&]() {
+        /* 用户正在操作进度条时，禁止 3 秒自动隐藏。 */
+        fsControlsTimer.stop();
         videoSeeking = true;
         update_video_progress();
     });
     QObject::connect(fsProgress, &QSlider::sliderMoved, [&](int) {
+        fsControlsTimer.stop();
         update_video_progress();
     });
     QObject::connect(fsProgress, &QSlider::sliderReleased, [&]() {
@@ -1278,6 +1283,7 @@ int main(int argc, char *argv[])
                 mediaPlayer->play();
             videoSeeking = false;
             update_video_progress();
+            fsControlsTimer.start(3000);
         });
     });
 
@@ -1482,8 +1488,6 @@ int main(int argc, char *argv[])
      * 繁忙帧在自定义 surface 内直接丢弃，不再升级为管道错误。
      */
     bool videoFullscreen = false;
-    QTimer fsControlsTimer;
-    fsControlsTimer.setSingleShot(true);
 
     auto hide_fs_controls = [&]() {
         fsOverlay->hide();
