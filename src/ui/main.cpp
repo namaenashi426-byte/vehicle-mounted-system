@@ -58,6 +58,7 @@
 #include <QElapsedTimer>
 #include <QSocketNotifier>
 #include <atomic>
+#include <chrono>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <unistd.h>
@@ -341,7 +342,13 @@ public:
         return true;
     }
 
-    bool isMultiTouch() const { return m_multi.load(); }
+    bool isMultiTouch() const
+    {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        const long long nowMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+        return m_multi.load() || (nowMs - m_lastMultiMs.load() < 300);
+    }
 
 private:
     void drain()
@@ -367,7 +374,13 @@ private:
                     memset(m_active, 0, sizeof(m_active));
                     m_contacts = 0;
                 } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
-                    m_multi.store(m_contacts > 1);
+                    const bool multi = m_contacts > 1;
+                    m_multi.store(multi);
+                    if (multi) {
+                        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+                        m_lastMultiMs.store(
+                            std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+                    }
                 } else if (ev.type == EV_SYN && ev.code == SYN_DROPPED) {
                     memset(m_active, 0, sizeof(m_active));
                     m_contacts = 0;
@@ -383,6 +396,7 @@ private:
     int m_contacts = 0;
     bool m_active[16] = {};
     std::atomic<bool> m_multi{false};
+    std::atomic<long long> m_lastMultiMs{0};
 };
 
 class VideoCanvas : public QWidget
@@ -497,6 +511,8 @@ protected:
         m_verticalMoved = false;
         m_horizontalMoved = false;
         m_verticalReportedDy = 0;
+        m_moveSamples = 0;
+        m_pressTimer.start();
         m_pressPos = event->pos();
         QTimer::singleShot(650, this, [this]() {
             if (!m_pressed || m_longPress || m_longPressCancelled) return;
@@ -517,6 +533,8 @@ protected:
             const QPoint delta = event->pos() - m_pressPos;
             if (qAbs(delta.x()) > 12 || qAbs(delta.y()) > 12)
                 m_longPressCancelled = true;
+            if (qAbs(delta.x()) >= 40 || qAbs(delta.y()) >= 40)
+                ++m_moveSamples;
 
             /* 左右优先，并把阈值放大到 80px；纵向阈值 40px。 */
             if (qAbs(delta.x()) >= 80) {
@@ -555,6 +573,14 @@ protected:
         }
         const int dx = event->pos().x() - m_pressPos.x();
         const int dy = event->pos().y() - m_pressPos.y();
+
+        /* 两指落下/抬起的间隔可能产生一次很短的合成拖动；
+         * 真正的滑动至少要 120ms 且跨过多个 move 样本。 */
+        if ((qAbs(dx) >= 40 || qAbs(dy) >= 40) &&
+            (m_pressTimer.elapsed() < 120 || m_moveSamples < 2)) {
+            m_hasLastTap = false;
+            return;
+        }
 
         if (m_horizontalMoved) {
             if (onSwipe) onSwipe(dx);
@@ -629,9 +655,11 @@ private:
     bool m_verticalMoved = false;
     bool m_horizontalMoved = false;
     int m_verticalReportedDy = 0;
+    int m_moveSamples = 0;
     bool m_hasLastTap = false;
     int m_tapGeneration = 0;
     QElapsedTimer m_lastTapTimer;
+    QElapsedTimer m_pressTimer;
 };
 
 /* QSlider 默认点击沟槽只做 pageStep；这里点击任意位置直接跳到对应值。 */
