@@ -1105,17 +1105,29 @@ int main(int argc, char *argv[])
     QHBoxLayout* fullscreenControls = new QHBoxLayout(fsOverlay);
     fullscreenControls->setContentsMargins(14, 10, 14, 10);
     fullscreenControls->setSpacing(10);
+    QPushButton* fsPrevButton = new QPushButton;
     QPushButton* fsPlayButton = new QPushButton;
+    QPushButton* fsNextButton = new QPushButton;
     QPushButton* fsExitButton = new QPushButton;
+    fsPrevButton->setIcon(make_media_icon(MediaPrev));
     fsPlayButton->setIcon(make_media_icon(MediaPlay));
-    fsPlayButton->setIconSize(QSize(26, 26));
+    fsNextButton->setIcon(make_media_icon(MediaNext));
     fsExitButton->setIcon(make_media_icon(MediaClose));
+    fsPrevButton->setIconSize(QSize(20, 20));
+    fsPlayButton->setIconSize(QSize(26, 26));
+    fsNextButton->setIconSize(QSize(20, 20));
     fsExitButton->setIconSize(QSize(22, 22));
+    fsPrevButton->setObjectName("transportButton");
     fsPlayButton->setObjectName("primaryButton");
+    fsNextButton->setObjectName("transportButton");
     fsExitButton->setObjectName("transportButton");
+    fsPrevButton->setFixedSize(48, 48);
     fsPlayButton->setFixedSize(62, 48);
+    fsNextButton->setFixedSize(48, 48);
     fsExitButton->setFixedSize(52, 48);
+    fsPrevButton->setToolTip("Previous video");
     fsPlayButton->setToolTip("Play/Pause");
+    fsNextButton->setToolTip("Next video");
     fsExitButton->setToolTip("Exit fullscreen");
     QSlider* fsProgress = new QSlider(Qt::Horizontal);
     fsProgress->setObjectName("fsProgress");
@@ -1128,23 +1140,41 @@ int main(int argc, char *argv[])
     fsTime->setMinimumWidth(110);
     fsTime->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     fsTime->setStyleSheet("color: #eef6fc; font-size: 13px;");
+    fullscreenControls->addWidget(fsPrevButton);
     fullscreenControls->addWidget(fsPlayButton);
+    fullscreenControls->addWidget(fsNextButton);
     fullscreenControls->addWidget(fsProgress, 1);
     fullscreenControls->addWidget(fsTime);
     fullscreenControls->addWidget(fsExitButton);
     fullscreenWindow->hide();
 
+    QPushButton* videoPrevButton = new QPushButton;
     QPushButton* videoPlayButton = new QPushButton;
+    QPushButton* videoNextButton = new QPushButton;
+    videoPrevButton->setIcon(make_media_icon(MediaPrev));
     videoPlayButton->setIcon(make_media_icon(MediaPlay));
+    videoNextButton->setIcon(make_media_icon(MediaNext));
+    videoPrevButton->setIconSize(QSize(20, 20));
     videoPlayButton->setIconSize(QSize(26, 26));
+    videoNextButton->setIconSize(QSize(20, 20));
+    videoPrevButton->setObjectName("transportButton");
     videoPlayButton->setObjectName("primaryButton");
+    videoNextButton->setObjectName("transportButton");
+    videoPrevButton->setFixedSize(52, 44);
     videoPlayButton->setFixedSize(64, 44);
+    videoNextButton->setFixedSize(52, 44);
+    videoPrevButton->setFocusPolicy(Qt::NoFocus);
     videoPlayButton->setFocusPolicy(Qt::NoFocus);
+    videoNextButton->setFocusPolicy(Qt::NoFocus);
+    videoPrevButton->setToolTip("Previous video");
     videoPlayButton->setToolTip("Play/Pause");
+    videoNextButton->setToolTip("Next video");
 
     QHBoxLayout* videoControls = new QHBoxLayout;
     videoControls->setSpacing(10);
+    videoControls->addWidget(videoPrevButton);
     videoControls->addWidget(videoPlayButton);
+    videoControls->addWidget(videoNextButton);
     videoControls->addStretch();
     videoLayout->addLayout(videoControls);
 
@@ -1576,7 +1606,34 @@ int main(int argc, char *argv[])
         begin_video_playback();
     };
 
+    auto switch_video = [&](int step) {
+        if (videoList->count() <= 1) return;
+        int row = videoList->currentRow() + step;
+        if (row < 0) row = videoList->count() - 1;
+        if (row >= videoList->count()) row = 0;
+        videoList->setCurrentRow(row);
+
+        const QListWidgetItem* item = videoList->currentItem();
+        if (!item) return;
+        currentVideoPath = item->data(Qt::UserRole).toString();
+
+        if (mediaIsVideo) {
+            begin_video_playback();
+            show_fs_controls();
+        }
+    };
+
     QObject::connect(videoPlayButton, &QPushButton::clicked, play_or_pause_video);
+    QObject::connect(videoPrevButton, &QPushButton::clicked, [&]() { switch_video(-1); });
+    QObject::connect(videoNextButton, &QPushButton::clicked, [&]() { switch_video(1); });
+    QObject::connect(fsPrevButton, &QPushButton::clicked, [&]() {
+        show_fs_controls();
+        switch_video(-1);
+    });
+    QObject::connect(fsNextButton, &QPushButton::clicked, [&]() {
+        show_fs_controls();
+        switch_video(1);
+    });
 
     auto set_video_fullscreen = [&](bool fullscreen) {
         if (videoFullscreen == fullscreen) return;
