@@ -8,7 +8,7 @@
  *           ├── 顶部状态栏（时间、GPS、音量）
  *           └── QStackedWidget
  *                 ├── Dashboard：速度表 + 车辆卡片 + 媒体小卡
- *                 ├── Media：完整播放/音量
+ *                 ├── Media：Audio/Video 两个视图
  *                 └── Settings：占位
  *
  * 阅读顺序：main 初始化/布局 -> 音频回调 -> change_volume -> aboutToQuit。
@@ -25,7 +25,6 @@
 #include <QLabel>
 #include <QString>
 #include <QTimer>
-#include <QProcess>
 #include <QPushButton>
 #include <QProgressBar>
 #include <QStringList>
@@ -41,14 +40,24 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QListWidget>
+#include <QSlider>
 #include <QVector>
 #include <QLockFile>
+#include <QMediaContent>
+#include <QMediaPlayer>
+#include <QUrl>
+#include <QVideoWidget>
+#include <QAbstractVideoSurface>
+#include <QVideoFrame>
+#include <QImage>
+#include <QMutex>
+#include <QFont>
+#include <QMouseEvent>
 
 #include <cmath>
 #include <csignal>
 #include <cstring>
-#include <unistd.h>
-#include <sys/prctl.h>
+#include <functional>
 
 extern "C" {
     #include <app/app.h>
@@ -64,6 +73,8 @@ extern "C" {
 #define AUDIO_COMMAND    "aplay"
 #define AUDIO_DIR        "/opt/vehicle/media"
 #define AUDIO_TEST_FILE  "/opt/vehicle/media/test.wav"
+#define VIDEO_TEST_FILE "/opt/vehicle/media/video_480_12fps.mp4"
+#define VIDEO_DIR        "/opt/vehicle/media"
 
 /* 信号处理器只设标志；UI 定时器在主线程中执行正常退出。 */
 static volatile std::sig_atomic_t exit_requested = 0;
@@ -77,17 +88,16 @@ static void request_exit_signal(int)
 /*
  * UI 侧音频状态机：
  *   Idle      —— 没有播放，按钮显示 Play
- *   Starting  —— 已调用 start，等待 started/finished
- *   Playing   —— aplay 正在运行，按钮显示 Stop（当前后端没有暂停恢复）
- *   Stopping  —— 已请求 terminate，等待 finished
- *   Error     —— 启动失败/异常退出，按钮恢复 Play
- *
- * QProcess::state() 仍是子进程真实状态；这个状态机只负责 UI 和切歌逻辑。
+ *   Starting  —— 已加载媒体，等待 Playing
+ *   Playing   —— QMediaPlayer 正在播放
+ *   Stopping  —— 已请求 stop
+ *   Error     —— 加载/播放失败，按钮恢复 Play
  */
 typedef enum {
     AudioIdle,
     AudioStarting,
     AudioPlaying,
+    AudioPaused,
     AudioStopping,
     AudioError,
 } AudioState;
@@ -138,9 +148,19 @@ static QVector<AudioTrack> scan_audio_tracks()
 enum MediaIconType
 {
     MediaPlay,
+    MediaPause,
     MediaStop,
     MediaPrev,
     MediaNext,
+    MediaFullscreen,
+    MediaExitFullscreen,
+    MediaClose,
+    MediaReplay,
+    MediaRepeat,
+    MediaRepeatOne,
+    MediaRepeatOff,
+    MediaVolumeMinus,
+    MediaVolumePlus,
 };
 
 static QIcon make_media_icon(MediaIconType type)
@@ -157,6 +177,9 @@ static QIcon make_media_icon(MediaIconType type)
         QPolygonF triangle;
         triangle << QPointF(10, 7) << QPointF(25, 16) << QPointF(10, 25);
         painter.drawPolygon(triangle);
+    } else if (type == MediaPause) {
+        painter.drawRoundedRect(QRectF(9, 8, 4, 16), 1, 1);
+        painter.drawRoundedRect(QRectF(19, 8, 4, 16), 1, 1);
     } else if (type == MediaStop) {
         painter.drawRoundedRect(QRectF(9, 9, 14, 14), 1, 1);
     } else if (type == MediaPrev) {
@@ -164,65 +187,203 @@ static QIcon make_media_icon(MediaIconType type)
         QPolygonF triangle;
         triangle << QPointF(24, 8) << QPointF(11, 16) << QPointF(24, 24);
         painter.drawPolygon(triangle);
-    } else {
+    } else if (type == MediaNext) {
         QPolygonF triangle;
         triangle << QPointF(8, 8) << QPointF(21, 16) << QPointF(8, 24);
         painter.drawPolygon(triangle);
         painter.drawRoundedRect(QRectF(22, 8, 3, 16), 1, 1);
+    } else if (type == MediaFullscreen) {
+        painter.setPen(QPen(QColor("#eef6fc"), 3));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawLine(QPointF(6, 13), QPointF(6, 6));
+        painter.drawLine(QPointF(6, 6), QPointF(13, 6));
+        painter.drawLine(QPointF(19, 6), QPointF(26, 6));
+        painter.drawLine(QPointF(26, 6), QPointF(26, 13));
+        painter.drawLine(QPointF(26, 19), QPointF(26, 26));
+        painter.drawLine(QPointF(26, 26), QPointF(19, 26));
+        painter.drawLine(QPointF(13, 26), QPointF(6, 26));
+        painter.drawLine(QPointF(6, 26), QPointF(6, 19));
+    } else if (type == MediaExitFullscreen) {
+        painter.setPen(QPen(QColor("#eef6fc"), 3));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawLine(QPointF(7, 7), QPointF(14, 14));
+        painter.drawLine(QPointF(14, 14), QPointF(14, 8));
+        painter.drawLine(QPointF(14, 14), QPointF(8, 14));
+        painter.drawLine(QPointF(25, 7), QPointF(18, 14));
+        painter.drawLine(QPointF(18, 14), QPointF(18, 8));
+        painter.drawLine(QPointF(18, 14), QPointF(24, 14));
+        painter.drawLine(QPointF(7, 25), QPointF(14, 18));
+        painter.drawLine(QPointF(14, 18), QPointF(14, 24));
+        painter.drawLine(QPointF(14, 18), QPointF(8, 18));
+        painter.drawLine(QPointF(25, 25), QPointF(18, 18));
+        painter.drawLine(QPointF(18, 18), QPointF(18, 24));
+        painter.drawLine(QPointF(18, 18), QPointF(24, 18));
+    } else if (type == MediaClose) {
+        painter.setPen(QPen(QColor("#eef6fc"), 3));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawLine(QPointF(8, 8), QPointF(24, 24));
+        painter.drawLine(QPointF(24, 8), QPointF(8, 24));
+    } else if (type == MediaReplay) {
+        painter.setPen(QPen(QColor("#eef6fc"), 3));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawArc(QRectF(7, 7, 18, 18), 40 * 16, 280 * 16);
+        QPolygonF arrow;
+        arrow << QPointF(24, 7) << QPointF(26, 14) << QPointF(19, 12);
+        painter.setBrush(QColor("#eef6fc"));
+        painter.drawPolygon(arrow);
+    } else if (type == MediaRepeat || type == MediaRepeatOne || type == MediaRepeatOff) {
+        painter.setPen(QPen(QColor("#eef6fc"), 2.5));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawArc(QRectF(6, 8, 20, 14), 30 * 16, 250 * 16);
+        painter.drawLine(QPointF(23, 6), QPointF(27, 10));
+        painter.drawLine(QPointF(27, 10), QPointF(23, 14));
+        painter.drawLine(QPointF(6, 18), QPointF(10, 22));
+        painter.drawLine(QPointF(10, 22), QPointF(14, 18));
+        if (type == MediaRepeatOne) {
+            painter.setPen(QColor("#eef6fc"));
+            QFont font = painter.font();
+            font.setPixelSize(14);
+            font.setBold(true);
+            painter.setFont(font);
+            painter.drawText(QRectF(11, 9, 12, 14), Qt::AlignCenter, "1");
+        } else if (type == MediaRepeatOff) {
+            painter.setPen(QPen(QColor("#eef6fc"), 3));
+            painter.drawLine(QPointF(7, 25), QPointF(25, 7));
+        }
+    } else if (type == MediaVolumeMinus || type == MediaVolumePlus) {
+        painter.setPen(QPen(QColor("#eef6fc"), 3));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawLine(QPointF(8, 16), QPointF(24, 16));
+        if (type == MediaVolumePlus)
+            painter.drawLine(QPointF(16, 8), QPointF(16, 24));
+    } else {
+        painter.setPen(QPen(QColor("#eef6fc"), 3));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawLine(QPointF(8, 8), QPointF(24, 24));
+        painter.drawLine(QPointF(24, 8), QPointF(8, 24));
     }
 
     painter.end();
     return QIcon(pixmap);
 }
 
-/* ======================== 子进程生命周期 ======================== */
-
 /*
- * aplay 的退出处理：
- *   正常关闭/Ctrl+C：aboutToQuit 请求停止，超时后发 SIGKILL。
- *   父进程退出：PR_SET_PDEATHSIG 让内核发送 SIGKILL，不依赖子进程响应 TERM。
+ * 自定义视频 surface：
+ * - 不经过 QVideoWidget/QPainterVideoSurface 的 ready 单帧握手；
+ * - present 永远接受/丢弃本帧，不让 GStreamer 把繁忙拒帧升级成 flow error；
+ * - 拷贝成 QImage 后交给画布，主线程慢时只保留最新帧。
  */
-class AudioProcess : public QProcess
+class DropVideoSurface : public QAbstractVideoSurface
 {
 public:
-    explicit AudioProcess(QObject* parent = nullptr)
-        : QProcess(parent), m_parentPid(::getpid())
+    explicit DropVideoSurface(QObject* parent = nullptr)
+        : QAbstractVideoSurface(parent) {}
+
+    std::function<void(const QImage&)> onFrame;
+
+    QList<QVideoFrame::PixelFormat> supportedPixelFormats(
+        QAbstractVideoBuffer::HandleType handleType) const override
     {
+        if (handleType != QAbstractVideoBuffer::NoHandle)
+            return QList<QVideoFrame::PixelFormat>();
+        return QList<QVideoFrame::PixelFormat>()
+            << QVideoFrame::Format_RGB32
+            << QVideoFrame::Format_ARGB32
+            << QVideoFrame::Format_RGB24
+            << QVideoFrame::Format_BGR24
+            << QVideoFrame::Format_RGB565;
+    }
+
+    bool present(const QVideoFrame& frame) override
+    {
+        if (!frame.isValid())
+            return true;                 // flush/空帧：直接丢弃，不报错
+
+        QVideoFrame copy(frame);
+        if (!copy.map(QAbstractVideoBuffer::ReadOnly))
+            return true;
+
+        QImage image(
+            copy.bits(),
+            copy.width(),
+            copy.height(),
+            copy.bytesPerLine(),
+            QVideoFrame::imageFormatFromPixelFormat(copy.pixelFormat()));
+        if (!image.isNull() && onFrame)
+            onFrame(image.copy());
+
+        copy.unmap();
+        return true;                     // 永不因繁忙拒帧
+    }
+};
+
+class VideoCanvas : public QWidget
+{
+public:
+    explicit VideoCanvas(QWidget* parent = nullptr) : QWidget(parent) {}
+
+    void pushFrame(const QImage& image)
+    {
+        {
+            QMutexLocker locker(&m_mutex);
+            m_frame = image;
+        }
+        QTimer::singleShot(0, this, [this]() { update(); });
+    }
+
+    void clearFrame()
+    {
+        {
+            QMutexLocker locker(&m_mutex);
+            m_frame = QImage();
+        }
+        update();
     }
 
 protected:
-    void setupChildProcess() override
+    void paintEvent(QPaintEvent* event) override
     {
-#ifdef __linux__
-        /* fork 会继承 UI 的信号处理器；先恢复子进程信号的默认行为 */
-        ::signal(SIGINT, SIG_DFL);
-        ::signal(SIGTERM, SIG_DFL);
-        /* 以下任一条件成立就 _exit(127)，不再执行 aplay：
-         *   prctl 失败：无法设置父死亡信号。
-         *   父 PID 已变：已失去原 UI；补查它在 prctl 设置前就退出的情况，
-         *               因为内核不会为此前的父进程退出补发信号。 */
-        if (::prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || ::getppid() != m_parentPid) {
-            ::_exit(127);
+        Q_UNUSED(event);
+        QPainter painter(this);
+        painter.fillRect(rect(), Qt::black);
+
+        QImage frame;
+        {
+            QMutexLocker locker(&m_mutex);
+            frame = m_frame;
         }
-#endif
+        if (frame.isNull())
+            return;
+
+        QSize target = frame.size();
+        target.scale(size(), Qt::KeepAspectRatio);
+        const QRect targetRect(
+            (width() - target.width()) / 2,
+            (height() - target.height()) / 2,
+            target.width(), target.height());
+        painter.drawImage(targetRect, frame);
     }
 
 private:
-    const pid_t m_parentPid;
+    QMutex m_mutex;
+    QImage m_frame;
 };
 
-static const char* audio_process_error_name(QProcess::ProcessError error)
+class ClickableVideoCanvas : public VideoCanvas
 {
-    switch (error) {
-    case QProcess::FailedToStart: return "FailedToStart";
-    case QProcess::Crashed: return "Crashed";
-    case QProcess::Timedout: return "Timedout";
-    case QProcess::WriteError: return "WriteError";
-    case QProcess::ReadError: return "ReadError";
-    case QProcess::UnknownError: return "UnknownError";
+public:
+    explicit ClickableVideoCanvas(QWidget* parent = nullptr) : VideoCanvas(parent) {}
+    std::function<void()> onClick;
+
+protected:
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (onClick)
+            onClick();
+        QWidget::mousePressEvent(event);
     }
-    return "UnhandledError";
-}
+};
+
 
 /* ======================== 速度弧 ======================== */
 
@@ -344,6 +505,13 @@ static QLabel* make_chip(const QString& text)
 int main(int argc, char *argv[])
 {
     log_set_level(DEBUG);
+
+    /* Qt 5 的 GStreamer 播放器直接读取此变量选择 audio sink。
+     * 不强制时 autoaudiosink 会选 pulsesink；板端没有 PulseAudio 服务，
+     * 会产生 underflow/“点点”杂音。直接固定 alsasink，和原来的 aplay 一样走 ALSA。 */
+    if (qEnvironmentVariableIsEmpty("QT_GSTREAMER_PLAYBIN_AUDIOSINK")) {
+        qputenv("QT_GSTREAMER_PLAYBIN_AUDIOSINK", "alsasink");
+    }
 
     /* QApplication 必须先于 QWidget 创建；信号处理器只记录退出请求。 */
     QApplication qt_app(argc, argv);
@@ -502,7 +670,10 @@ int main(int argc, char *argv[])
     QLabel* gpsChip    = make_chip("GPS · NO FIX");
     QLabel* tempChip   = make_chip("TEMP --");
     tempChip->setToolTip("Ambient temperature sensor is not connected");
-    QLabel* volumeChip = make_chip("VOL --");
+    QPushButton* volumeChip = new QPushButton("VOL --");
+    volumeChip->setObjectName("chip");
+    volumeChip->setFlat(true);
+    volumeChip->setFocusPolicy(Qt::NoFocus);
 
     statusLayout->addWidget(readyChip);
     statusLayout->addWidget(gpsChip);
@@ -510,6 +681,46 @@ int main(int argc, char *argv[])
     statusLayout->addWidget(volumeChip);
 
     mainLayout->addWidget(statusBar);
+
+    /*
+     * 全局音量面板：挂在状态栏 VOL 按钮下，不再占用音频页空间。
+     * 用独立 QFrame 而不是新窗口，避免 linuxfb 下多窗口焦点问题。
+     */
+    QFrame* volumePanel = new QFrame(&window);
+    volumePanel->setObjectName("volumePanel");
+    volumePanel->setFixedWidth(280);
+    volumePanel->hide();
+    QVBoxLayout* volumePanelLayout = new QVBoxLayout(volumePanel);
+    volumePanelLayout->setContentsMargins(16, 14, 16, 14);
+    volumePanelLayout->setSpacing(8);
+    QLabel* volumePanelTitle = new QLabel("VOLUME");
+    volumePanelTitle->setObjectName("eyebrow");
+    QSlider* volumeSlider = new QSlider(Qt::Horizontal);
+    volumeSlider->setObjectName("volumeSlider");
+    volumeSlider->setRange(0, 100);
+    volumeSlider->setFocusPolicy(Qt::NoFocus);
+    QHBoxLayout* volumePanelRow = new QHBoxLayout;
+    QPushButton* volumeMinus = new QPushButton;
+    QPushButton* volumePlus = new QPushButton;
+    volumeMinus->setIcon(make_media_icon(MediaVolumeMinus));
+    volumePlus->setIcon(make_media_icon(MediaVolumePlus));
+    volumeMinus->setIconSize(QSize(18, 18));
+    volumePlus->setIconSize(QSize(18, 18));
+    volumeMinus->setObjectName("miniStep");
+    volumePlus->setObjectName("miniStep");
+    volumeMinus->setFixedSize(36, 36);
+    volumePlus->setFixedSize(36, 36);
+    volumeMinus->setFocusPolicy(Qt::NoFocus);
+    volumePlus->setFocusPolicy(Qt::NoFocus);
+    QLabel* volumePanelValue = new QLabel("--");
+    volumePanelValue->setObjectName("infoText");
+    volumePanelRow->addWidget(volumeMinus);
+    volumePanelRow->addWidget(volumePlus);
+    volumePanelRow->addStretch();
+    volumePanelRow->addWidget(volumePanelValue);
+    volumePanelLayout->addWidget(volumePanelTitle);
+    volumePanelLayout->addWidget(volumeSlider);
+    volumePanelLayout->addLayout(volumePanelRow);
 
     QStackedWidget* pages = new QStackedWidget;
     mainLayout->addWidget(pages, 1);
@@ -730,7 +941,12 @@ int main(int argc, char *argv[])
     /* ======================== Media 页 ======================== */
 
     QWidget* mediaPage = new QWidget;
-    QVBoxLayout* mediaLayout = new QVBoxLayout(mediaPage);
+    QVBoxLayout* mediaRoot = new QVBoxLayout(mediaPage);
+    mediaRoot->setContentsMargins(0, 0, 0, 0);
+    mediaRoot->setSpacing(0);
+
+    QWidget* audioView = new QWidget;
+    QVBoxLayout* mediaLayout = new QVBoxLayout(audioView);
     mediaLayout->setContentsMargins(26, 20, 26, 20);
     mediaLayout->setSpacing(12);
 
@@ -746,8 +962,7 @@ int main(int argc, char *argv[])
 
     QLabel* bigAlbum = new QLabel;
     bigAlbum->setObjectName("albumArt");
-    bigAlbum->setFixedHeight(132);
-    mediaLayout->addWidget(bigAlbum);
+    bigAlbum->setFixedSize(132, 132);
 
     QLabel* bigTrack = new QLabel(playlist.at(currentTrack).title);
     bigTrack->setObjectName("bigTrackTitle");
@@ -755,8 +970,31 @@ int main(int argc, char *argv[])
         QString("Stopped · ") + playlist.at(currentTrack).title);
     bigArtist->setToolTip(playlist.at(currentTrack).path);
     bigArtist->setObjectName("trackArtist");
-    mediaLayout->addWidget(bigTrack);
-    mediaLayout->addWidget(bigArtist);
+
+    QSlider* audioProgress = new QSlider(Qt::Horizontal);
+    audioProgress->setObjectName("audioProgress");
+    audioProgress->setRange(0, 0);
+    audioProgress->setMinimumHeight(30);
+    audioProgress->setFocusPolicy(Qt::NoFocus);
+    audioProgress->setEnabled(false);
+    QLabel* audioTime = new QLabel("00:00 / 00:00");
+    audioTime->setObjectName("infoText");
+    QHBoxLayout* progressRow = new QHBoxLayout;
+    progressRow->setSpacing(10);
+    progressRow->addWidget(audioProgress, 1);
+    progressRow->addWidget(audioTime);
+
+    QHBoxLayout* nowPlayingRow = new QHBoxLayout;
+    nowPlayingRow->setSpacing(16);
+    QVBoxLayout* nowPlayingInfo = new QVBoxLayout;
+    nowPlayingInfo->setSpacing(6);
+    nowPlayingInfo->addWidget(bigTrack);
+    nowPlayingInfo->addWidget(bigArtist);
+    nowPlayingInfo->addStretch();
+    nowPlayingInfo->addLayout(progressRow);
+    nowPlayingRow->addWidget(bigAlbum, 0, Qt::AlignTop);
+    nowPlayingRow->addLayout(nowPlayingInfo, 1);
+    mediaLayout->addLayout(nowPlayingRow);
 
     /*
      * 播放列表直接展示 AUDIO_DIR 目录下的 WAV 文件。
@@ -764,67 +1002,203 @@ int main(int argc, char *argv[])
      */
     QListWidget* trackList = new QListWidget;
     trackList->setObjectName("trackList");
-    trackList->setFixedHeight(116);
+    trackList->setMinimumHeight(120);
     for (int i = 0; i < playlist.size(); ++i) {
         QListWidgetItem* item = new QListWidgetItem(playlist.at(i).title);
         item->setData(Qt::UserRole, playlist.at(i).path);
         trackList->addItem(item);
     }
     trackList->setCurrentRow(currentTrack);
-    mediaLayout->addWidget(trackList);
+    mediaLayout->addWidget(trackList, 1);
 
     QPushButton* au_prevButton     = new QPushButton;
     QPushButton* au_playButton     = new QPushButton;
+    QPushButton* au_replayButton     = new QPushButton;
     QPushButton* au_nextButton     = new QPushButton;
-    QPushButton* au_repeatButton   = new QPushButton("Repeat: All");
-    QPushButton* au_plusButton     = new QPushButton("Volume +");
-    QPushButton* au_subtractButton = new QPushButton("Volume -");
-    QLabel* volumeLabel  = new QLabel("Volume: --");
+    QPushButton* au_repeatButton   = new QPushButton;
 
     au_prevButton->setIcon(make_media_icon(MediaPrev));
     au_playButton->setIcon(make_media_icon(MediaPlay));
+    au_replayButton->setIcon(make_media_icon(MediaReplay));
     au_nextButton->setIcon(make_media_icon(MediaNext));
+    au_repeatButton->setIcon(make_media_icon(MediaRepeat));
     au_prevButton->setIconSize(QSize(20, 20));
     au_playButton->setIconSize(QSize(26, 26));
+    au_replayButton->setIconSize(QSize(20, 20));
     au_nextButton->setIconSize(QSize(20, 20));
+    au_repeatButton->setIconSize(QSize(20, 20));
     au_prevButton->setFixedSize(52, 44);
     au_playButton->setFixedSize(64, 44);
+    au_replayButton->setFixedSize(52, 44);
     au_nextButton->setFixedSize(52, 44);
+    au_repeatButton->setFixedSize(52, 44);
     au_prevButton->setToolTip("Previous track");
     au_playButton->setToolTip("Play");
+    au_replayButton->setToolTip("Replay");
     au_nextButton->setToolTip("Next track");
+    au_repeatButton->setToolTip("Repeat: All");
 
     au_prevButton->setObjectName("transportButton");
     au_playButton->setObjectName("primaryButton");
+    au_replayButton->setObjectName("transportButton");
     au_nextButton->setObjectName("transportButton");
-    au_repeatButton->setObjectName("secondaryButton");
-    au_plusButton->setObjectName("secondaryButton");
-    au_subtractButton->setObjectName("secondaryButton");
+    au_repeatButton->setObjectName("transportButton");
     au_prevButton->setFocusPolicy(Qt::NoFocus);
     au_playButton->setFocusPolicy(Qt::NoFocus);
+    au_replayButton->setFocusPolicy(Qt::NoFocus);
     au_nextButton->setFocusPolicy(Qt::NoFocus);
     au_repeatButton->setFocusPolicy(Qt::NoFocus);
-    au_plusButton->setFocusPolicy(Qt::NoFocus);
-    au_subtractButton->setFocusPolicy(Qt::NoFocus);
-    volumeLabel->setObjectName("infoText");
-    volumeLabel->setText(
-        QString("Volume: ") + QString::number(app.settings.volume_headphone));
 
     QHBoxLayout* transportRow = new QHBoxLayout;
     transportRow->setSpacing(10);
     transportRow->addWidget(au_prevButton);
     transportRow->addWidget(au_playButton, 2);
     transportRow->addWidget(au_nextButton);
+    transportRow->addWidget(au_replayButton);
     transportRow->addWidget(au_repeatButton);
     mediaLayout->addLayout(transportRow);
 
-    QHBoxLayout* volumeRow = new QHBoxLayout;
-    volumeRow->setSpacing(10);
-    volumeRow->addWidget(au_subtractButton);
-    volumeRow->addWidget(au_plusButton);
-    volumeRow->addWidget(volumeLabel);
-    volumeRow->addStretch();
-    mediaLayout->addLayout(volumeRow);
+    /* ======================== Media 内的 Video 视图 ======================== */
+
+    QWidget* videoView = new QWidget;
+    QVBoxLayout* videoLayout = new QVBoxLayout(videoView);
+    videoLayout->setContentsMargins(26, 20, 26, 20);
+    videoLayout->setSpacing(10);
+
+    QHBoxLayout* videoHeader = new QHBoxLayout;
+    QLabel* videoTitle = new QLabel("VIDEO");
+    videoTitle->setObjectName("pageTitle");
+    QLabel* videoFileLabel = new QLabel(QFileInfo(VIDEO_TEST_FILE).fileName());
+    videoFileLabel->setObjectName("infoText");
+    videoHeader->addWidget(videoTitle);
+    videoHeader->addStretch();
+    videoHeader->addWidget(videoFileLabel);
+    videoLayout->addLayout(videoHeader);
+
+    /*
+     * Video 视图只做“视频库/封面/入口”，实际画面在固定全屏输出窗口。
+     * 不在播放中把 QVideoWidget 从页面搬到全屏，从根源避开 surface 迁移。
+     */
+    QHBoxLayout* videoBody = new QHBoxLayout;
+    videoBody->setSpacing(14);
+
+    QListWidget* videoList = new QListWidget;
+    videoList->setObjectName("videoList");
+    videoList->setFixedWidth(300);
+    QFileInfoList videoFiles = QDir(VIDEO_DIR).entryInfoList(
+        QStringList() << "*.mp4", QDir::Files, QDir::Name);
+    if (videoFiles.isEmpty()) {
+        QListWidgetItem* item = new QListWidgetItem(QFileInfo(VIDEO_TEST_FILE).fileName());
+        item->setData(Qt::UserRole, VIDEO_TEST_FILE);
+        videoList->addItem(item);
+    } else {
+        for (int i = 0; i < videoFiles.size(); ++i) {
+            QListWidgetItem* item = new QListWidgetItem(videoFiles.at(i).fileName());
+            item->setData(Qt::UserRole, videoFiles.at(i).absoluteFilePath());
+            videoList->addItem(item);
+        }
+    }
+    videoList->setCurrentRow(0);
+    QString currentVideoPath = videoList->item(0)->data(Qt::UserRole).toString();
+
+    QLabel* videoPoster = new QLabel;
+    videoPoster->setObjectName("videoPoster");
+    videoPoster->setAlignment(Qt::AlignCenter);
+    videoPoster->setMinimumHeight(260);
+    videoPoster->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    videoPoster->setText(QFileInfo(currentVideoPath).fileName());
+
+    videoBody->addWidget(videoList);
+    videoBody->addWidget(videoPoster, 1);
+    videoLayout->addLayout(videoBody, 1);
+
+    QWidget* fullscreenWindow = new QWidget(nullptr, Qt::Window | Qt::FramelessWindowHint);
+    fullscreenWindow->setObjectName("fullscreenWindow");
+    fullscreenWindow->setStyleSheet("background: black;");
+    QVBoxLayout* fullscreenLayout = new QVBoxLayout(fullscreenWindow);
+    fullscreenLayout->setContentsMargins(0, 0, 0, 0);
+    fullscreenLayout->setSpacing(0);
+
+    ClickableVideoCanvas* fullscreenVideo = new ClickableVideoCanvas(fullscreenWindow);
+    fullscreenVideo->setObjectName("fullscreenVideo");
+    fullscreenVideo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    fullscreenLayout->addWidget(fullscreenVideo, 1);
+
+    DropVideoSurface* videoSurface = new DropVideoSurface(&window);
+    videoSurface->onFrame = [fullscreenVideo](const QImage& image) {
+        fullscreenVideo->pushFrame(image);
+    };
+
+    QWidget* fsOverlay = new QWidget(fullscreenWindow);
+    fsOverlay->setObjectName("fsOverlay");
+    fsOverlay->hide();
+    QHBoxLayout* fullscreenControls = new QHBoxLayout(fsOverlay);
+    fullscreenControls->setContentsMargins(14, 10, 14, 10);
+    fullscreenControls->setSpacing(10);
+    QPushButton* fsPlayButton = new QPushButton;
+    QPushButton* fsExitButton = new QPushButton;
+    fsPlayButton->setIcon(make_media_icon(MediaPlay));
+    fsPlayButton->setIconSize(QSize(26, 26));
+    fsExitButton->setIcon(make_media_icon(MediaClose));
+    fsExitButton->setIconSize(QSize(22, 22));
+    fsPlayButton->setObjectName("primaryButton");
+    fsExitButton->setObjectName("transportButton");
+    fsPlayButton->setFixedSize(62, 48);
+    fsExitButton->setFixedSize(52, 48);
+    fsPlayButton->setToolTip("Play/Pause");
+    fsExitButton->setToolTip("Exit fullscreen");
+    QSlider* fsProgress = new QSlider(Qt::Horizontal);
+    fsProgress->setObjectName("fsProgress");
+    fsProgress->setRange(0, 0);
+    fsProgress->setMinimumHeight(40);
+    fsProgress->setFocusPolicy(Qt::NoFocus);
+    fsProgress->setEnabled(false);
+    QLabel* fsTime = new QLabel("00:00 / 00:00");
+    fsTime->setObjectName("infoText");
+    fsTime->setMinimumWidth(110);
+    fsTime->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    fsTime->setStyleSheet("color: #eef6fc; font-size: 13px;");
+    fullscreenControls->addWidget(fsPlayButton);
+    fullscreenControls->addWidget(fsProgress, 1);
+    fullscreenControls->addWidget(fsTime);
+    fullscreenControls->addWidget(fsExitButton);
+    fullscreenWindow->hide();
+
+    QPushButton* videoPlayButton = new QPushButton;
+    videoPlayButton->setIcon(make_media_icon(MediaPlay));
+    videoPlayButton->setIconSize(QSize(26, 26));
+    videoPlayButton->setObjectName("primaryButton");
+    videoPlayButton->setFixedSize(64, 44);
+    videoPlayButton->setFocusPolicy(Qt::NoFocus);
+    videoPlayButton->setToolTip("Play/Pause");
+
+    QHBoxLayout* videoControls = new QHBoxLayout;
+    videoControls->setSpacing(10);
+    videoControls->addWidget(videoPlayButton);
+    videoControls->addStretch();
+    videoLayout->addLayout(videoControls);
+
+    QHBoxLayout* mediaModeBar = new QHBoxLayout;
+    mediaModeBar->setContentsMargins(26, 16, 26, 0);
+    mediaModeBar->setSpacing(8);
+    QPushButton* audioModeButton = new QPushButton("Audio");
+    QPushButton* videoModeButton = new QPushButton("Video");
+    audioModeButton->setObjectName("modeTab");
+    videoModeButton->setObjectName("modeTab");
+    audioModeButton->setCheckable(true);
+    videoModeButton->setCheckable(true);
+    audioModeButton->setChecked(true);
+    audioModeButton->setFocusPolicy(Qt::NoFocus);
+    videoModeButton->setFocusPolicy(Qt::NoFocus);
+    mediaModeBar->addWidget(audioModeButton);
+    mediaModeBar->addWidget(videoModeButton);
+    mediaModeBar->addStretch();
+    mediaRoot->addLayout(mediaModeBar);
+
+    QStackedWidget* mediaModes = new QStackedWidget;
+    mediaModes->addWidget(audioView);
+    mediaModes->addWidget(videoView);
+    mediaRoot->addWidget(mediaModes, 1);
 
     /* ======================== Settings 页 ======================== */
 
@@ -859,33 +1233,89 @@ int main(int argc, char *argv[])
 
     /* ======================== 音频与数据 ======================== */
 
-    /* QProcess 回调在主线程执行；start/terminate 只发请求，以信号确认结果。
-     * 日常切歌用定时器超时处理，只有应用退出时等待进程回收。 */
-    AudioProcess* audio_play = new AudioProcess(&window);
-    QString audio_program(AUDIO_COMMAND);
+    /*
+     * 音频和视频共用同一个 QMediaPlayer。
+     * aplay 与 QMediaPlayer 同时走 ALSA 会争用声卡；统一后端后，
+     * 切换前只要 stop 当前源，就不会再出现 Device or resource busy。
+     */
+    QMediaPlayer* mediaPlayer = new QMediaPlayer(&window);
+    mediaPlayer->setVideoOutput(videoSurface);
+    mediaPlayer->setVolume(50);
+    bool mediaIsVideo = false;
+    bool videoSeeking = false;
+
+    auto format_time = [](qint64 ms) {
+        const qint64 seconds = qMax<qint64>(0, ms / 1000);
+        return QString("%1:%2")
+            .arg(seconds / 60, 2, 10, QLatin1Char('0'))
+            .arg(seconds % 60, 2, 10, QLatin1Char('0'));
+    };
+    auto update_audio_progress = [&]() {
+        if (mediaIsVideo) return;
+        const qint64 duration = mediaPlayer->duration();
+        const qint64 position = mediaPlayer->position();
+        if (duration > 0) audioProgress->setRange(0, static_cast<int>(duration));
+        if (!audioProgress->isSliderDown())
+            audioProgress->setValue(static_cast<int>(position));
+        audioTime->setText(format_time(position) + " / " + format_time(duration));
+    };
+
+    QObject::connect(mediaPlayer, &QMediaPlayer::durationChanged,
+                     [&](qint64) { update_audio_progress(); });
+    QObject::connect(mediaPlayer, &QMediaPlayer::positionChanged,
+                     [&](qint64) { update_audio_progress(); });
+    QObject::connect(audioProgress, &QSlider::sliderReleased, [&]() {
+        if (!mediaIsVideo)
+            mediaPlayer->setPosition(audioProgress->value());
+    });
+
+    auto update_video_progress = [&]() {
+        if (!mediaIsVideo || videoSeeking) return;
+        const qint64 duration = mediaPlayer->duration();
+        const qint64 position = mediaPlayer->position();
+        if (duration > 0) fsProgress->setRange(0, static_cast<int>(duration));
+        if (!fsProgress->isSliderDown())
+            fsProgress->setValue(static_cast<int>(position));
+        fsTime->setText(format_time(position) + " / " + format_time(duration));
+    };
+    QObject::connect(mediaPlayer, &QMediaPlayer::durationChanged,
+                     [&](qint64) { update_video_progress(); });
+    QObject::connect(mediaPlayer, &QMediaPlayer::positionChanged,
+                     [&](qint64) { update_video_progress(); });
+    QObject::connect(fsProgress, &QSlider::sliderPressed, [&]() {
+        videoSeeking = true;
+    });
+    QObject::connect(fsProgress, &QSlider::sliderReleased, [&]() {
+        if (!mediaIsVideo) return;
+        const qint64 target = fsProgress->value();
+        const bool wasPlaying = mediaPlayer->state() == QMediaPlayer::PlayingState;
+        videoSeeking = true;
+        mediaPlayer->pause();
+        mediaPlayer->setPosition(target);
+        fsProgress->setValue(static_cast<int>(target));
+        QTimer::singleShot(300, &window, [&, wasPlaying]() {
+            if (!mediaIsVideo) return;
+            if (wasPlaying)
+                mediaPlayer->play();
+            videoSeeking = false;
+            update_video_progress();
+        });
+    });
 
     QTimer timer_ui;
-    QTimer audio_stop_timer;
-    audio_stop_timer.setSingleShot(true);
-    QObject::connect(&audio_stop_timer, &QTimer::timeout, [&]() {
-        if (audio_play->state() != QProcess::NotRunning) {
-            log_warn("aplay did not stop within 1s; killing it", "Audio");
-            audio_play->kill();        // 日常切歌不 wait，继续由 finished 收尾
-        }
-    });
 
     /*
      * 播放按钮使用 make_media_icon 绘制的图标：
-     *   - Idle/Error：Play 图标；
-     *   - Starting/Playing：Stop 图标；停止后重新播放从头开始。
-     * 两个按钮共用同一套图标状态，避免 Dashboard 和 Media 页不一致。
+     *   - Idle/Paused/Error：Play 图标；
+     *   - Starting/Playing：Pause 图标。
+     * 独立 Stop 按钮负责归零停止。
      */
     auto set_play_icon = [&](bool playing) {
-        const QIcon icon = make_media_icon(playing ? MediaStop : MediaPlay);
+        const QIcon icon = make_media_icon(playing ? MediaPause : MediaPlay);
         dashPlayButton->setIcon(icon);
         au_playButton->setIcon(icon);
-        dashPlayButton->setToolTip(playing ? "Stop" : "Play");
-        au_playButton->setToolTip(playing ? "Stop" : "Play");
+        dashPlayButton->setToolTip(playing ? "Pause" : "Play");
+        au_playButton->setToolTip(playing ? "Pause" : "Play");
     };
 
     auto set_audio_status = [&](const QString& status) {
@@ -905,11 +1335,12 @@ int main(int argc, char *argv[])
         trackList->setCurrentRow(currentTrack);
     };
 
-    /* 先设置状态，再异步 start；启动错误和非零退出是两种不同的失败入口。 */
+    /* 先设置状态，再异步加载；QMediaPlayer 的 stateChanged 负责确认结果。 */
     auto start_current_track = [&]() {
         if (shuttingDown) return;
-        QStringList args;
-        args << playlist.at(currentTrack).path;
+        if (playlist.isEmpty()) return;
+        mediaIsVideo = false;
+        fullscreenWindow->hide();
         manualStop = false;
         pendingTrack = -1;
         processFailed = false;
@@ -917,23 +1348,20 @@ int main(int argc, char *argv[])
         set_play_icon(true);
         update_track_ui();
         set_audio_status("Starting");
-        audio_play->start(audio_program, args);
+        mediaPlayer->stop();
+        mediaPlayer->setMedia(QMediaContent(QUrl::fromLocalFile(playlist.at(currentTrack).path)));
+        mediaPlayer->play();
     };
 
-    /* terminate 请求 aplay 正常退出；1 秒未退出由 audio_stop_timer 发 kill。
-     * 这里不直接切到 Idle，真正的状态收尾必须等 finished 确认进程结束。 */
     auto request_audio_stop = [&]() {
         global_audio_state = AudioStopping;
         set_audio_status("Stopping");
-        audio_stop_timer.start(1000);
-        audio_play->terminate();
+        mediaPlayer->stop();
     };
 
     /*
-     * 切歌：
-     *   - 没有进程时直接更新 currentTrack；
-     *   - 正在播放时先记录 pendingTrack，再 terminate，等 finished 后启动新曲目。
-     * 这样不会在旧 aplay 还没退出时又启动新进程，避免两个 aplay 抢声卡。
+     * 切歌：同一个 QMediaPlayer 先停止再加载新曲目；
+     * 不再等待 aplay 进程退出，也不存在两个播放器抢声卡。
      */
     auto skip_to_track = [&](int index) {
         if (playlist.isEmpty()) return;
@@ -941,12 +1369,11 @@ int main(int argc, char *argv[])
         if (index < 0) index = playlist.size() - 1;
         if (index >= playlist.size()) index = 0;
 
-        if (audio_play->state() != QProcess::NotRunning) {
-            pendingTrack = index;
-            manualStop = true;
-            request_audio_stop();
+        const bool wasPlaying = mediaPlayer->state() != QMediaPlayer::StoppedState;
+        currentTrack = index;
+        if (wasPlaying) {
+            start_current_track();
         } else {
-            currentTrack = index;
             global_audio_state = AudioIdle;
             set_play_icon(false);
             update_track_ui();
@@ -1039,89 +1466,273 @@ int main(int argc, char *argv[])
         switch (global_audio_state) {
             case AudioIdle:
             case AudioError:
-                if (audio_play->state() == QProcess::NotRunning) {
+                if (mediaPlayer->state() == QMediaPlayer::StoppedState) {
                     start_current_track();
                 }
                 break;
             case AudioPlaying:
-                manualStop = true;
-                pendingTrack = -1;
-                request_audio_stop();
+                mediaPlayer->pause();
+                global_audio_state = AudioPaused;
+                set_play_icon(false);
+                set_audio_status("Paused");
+                break;
+            case AudioPaused:
+                mediaPlayer->play();
+                global_audio_state = AudioPlaying;
+                set_play_icon(true);
+                set_audio_status("Playing");
                 break;
             case AudioStarting:
             case AudioStopping:
-                /* 过渡态忽略重复点击，避免 start/terminate 竞态 */
+                /* 过渡态忽略重复点击，避免重复 start/stop 竞态 */
                 break;
         }
     };
 
-    QObject::connect(dashPlayButton, &QPushButton::clicked, toggle_audio);
-    QObject::connect(au_playButton, &QPushButton::clicked, toggle_audio);
-
-    /*
-     * started 只表示 aplay 进程启动成功；
-     * 并不等于 WAV/声卡已经正常出声；finished 还要检查退出码。
-     */
-    QObject::connect(audio_play, &QProcess::started, [&]() {
-        global_audio_state = AudioPlaying;
-        set_play_icon(true);
-        set_audio_status("Playing");
-    });
-
-    /* 转换函数指针以选中带退出码的 finished 重载，策略函数负责决定是否续播。 */
-    QObject::connect(audio_play,
-                     static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
-                     [&](int exitCode, QProcess::ExitStatus exitStatus) {
-        audio_stop_timer.stop();
-        const AudioFinishContext context = {
-            playlist.size(), currentTrack, pendingTrack, manualStop, shuttingDown,
-            processFailed, exitCode, exitStatus == QProcess::NormalExit, repeatMode
-        };
-        const AudioFinishDecision decision = audio_finish_decide(&context);
-        pendingTrack = -1;
-        manualStop = false;
-        if (shuttingDown) return;
-        if (decision.action == AUDIO_FINISH_START_TRACK) {
-            currentTrack = decision.next_track;
+    auto replay_audio = [&]() {
+        if (mediaIsVideo || mediaPlayer->mediaStatus() == QMediaPlayer::NoMedia) {
             start_current_track();
             return;
         }
-        set_play_icon(false);
-        if (decision.action == AUDIO_FINISH_ERROR) {
-            global_audio_state = AudioError;
-            set_audio_status("Playback error");
-            qWarning() << "aplay failed: exitCode=" << exitCode
-                       << "exitStatus=" << exitStatus
-                       << audio_play->readAllStandardError();
+        mediaPlayer->setPosition(0);
+        mediaPlayer->play();
+        global_audio_state = AudioPlaying;
+        set_play_icon(true);
+        set_audio_status("Playing");
+    };
+
+    QObject::connect(dashPlayButton, &QPushButton::clicked, toggle_audio);
+    QObject::connect(au_playButton, &QPushButton::clicked, toggle_audio);
+    QObject::connect(au_replayButton, &QPushButton::clicked, replay_audio);
+
+    /* ======================== 视频播放 ======================== */
+
+    /*
+     * 视频与音频共用 mediaPlayer，不再创建第二个 QMediaPlayer。
+     * 当前样片固定为 480×270/12fps：QVideoWidget 的 QPainterVideoSurface
+     * 同一时间只接受一帧在途，低分辨率 24fps 会因 ready=false 繁忙拒帧；
+     * 12fps 给 paintEvent 留出足够余量。
+     */
+    bool videoFullscreen = false;
+    QTimer fsControlsTimer;
+    fsControlsTimer.setSingleShot(true);
+
+    auto hide_fs_controls = [&]() {
+        fsOverlay->hide();
+        fsControlsTimer.stop();
+    };
+    auto show_fs_controls = [&]() {
+        if (!videoFullscreen) return;
+        const int h = 88;
+        fsOverlay->setGeometry(0, fullscreenWindow->height() - h,
+                               fullscreenWindow->width(), h);
+        fsOverlay->raise();
+        fsOverlay->show();
+        fsControlsTimer.start(3000);
+    };
+    QObject::connect(&fsControlsTimer, &QTimer::timeout, hide_fs_controls);
+    fullscreenVideo->onClick = [&]() {
+        if (fsOverlay->isVisible())
+            hide_fs_controls();
+        else
+            show_fs_controls();
+    };
+
+    auto update_video_icons = [&](bool playing) {
+        const QIcon icon = make_media_icon(playing ? MediaPause : MediaPlay);
+        videoPlayButton->setIcon(icon);
+        fsPlayButton->setIcon(icon);
+        videoPlayButton->setToolTip(playing ? "Pause" : "Play");
+        fsPlayButton->setToolTip(playing ? "Pause" : "Play");
+    };
+
+    auto stop_video = [&]() {
+        if (mediaIsVideo) {
+            mediaPlayer->stop();
+            mediaPlayer->setMedia(QMediaContent());
+        }
+        mediaIsVideo = false;
+        videoSeeking = false;
+        videoFullscreen = false;
+        hide_fs_controls();
+        fullscreenWindow->hide();
+        fullscreenVideo->clearFrame();
+        update_video_icons(false);
+    };
+
+    auto load_video_media = [&]() {
+        mediaPlayer->stop();
+        mediaPlayer->setMedia(QMediaContent(QUrl::fromLocalFile(currentVideoPath)));
+    };
+
+    auto begin_video_playback = [&]() {
+        mediaIsVideo = true;
+        videoSeeking = false;
+        load_video_media();
+        videoFullscreen = true;
+        fullscreenVideo->clearFrame();
+        fullscreenWindow->showFullScreen();
+        hide_fs_controls();
+        mediaPlayer->play();
+        update_video_icons(true);
+    };
+
+    auto play_or_pause_video = [&]() {
+        if (mediaIsVideo && mediaPlayer->state() == QMediaPlayer::PlayingState) {
+            mediaPlayer->pause();
+            update_video_icons(false);
+            return;
+        }
+        if (mediaIsVideo && mediaPlayer->state() == QMediaPlayer::PausedState) {
+            mediaPlayer->play();
+            update_video_icons(true);
+            return;
+        }
+
+        /* 真正开始视频时才停音乐；仅切到 Video 视图不影响正在播放的音频。
+         * 先 stop 让音频 sink 退出，再延迟加载视频，避免 setMedia 与
+         * 音频 sink 的异步 teardown 竞争。 */
+        if (!mediaIsVideo && mediaPlayer->state() != QMediaPlayer::StoppedState) {
+            mediaPlayer->stop();
+            QTimer::singleShot(250, &window, [&]() {
+                if (mediaModes->currentIndex() == 1 && !mediaIsVideo)
+                    begin_video_playback();
+            });
+            return;
+        }
+
+        begin_video_playback();
+    };
+
+    QObject::connect(videoPlayButton, &QPushButton::clicked, play_or_pause_video);
+
+    auto set_video_fullscreen = [&](bool fullscreen) {
+        if (videoFullscreen == fullscreen) return;
+        videoFullscreen = fullscreen;
+        if (fullscreen) {
+            fullscreenWindow->showFullScreen();
+            hide_fs_controls();
+        } else {
+            stop_video();
+            fullscreenWindow->hide();
+        }
+    };
+
+    QObject::connect(fsPlayButton, &QPushButton::clicked, [&]() {
+        show_fs_controls();
+        play_or_pause_video();
+    });
+    QObject::connect(fsExitButton, &QPushButton::clicked, [&]() { set_video_fullscreen(false); });
+
+    QObject::connect(videoList, &QListWidget::itemSelectionChanged, [&]() {
+        QListWidgetItem* item = videoList->currentItem();
+        if (!item) return;
+        if (mediaIsVideo) stop_video();
+        currentVideoPath = item->data(Qt::UserRole).toString();
+        videoFileLabel->setText(QFileInfo(currentVideoPath).fileName());
+        videoPoster->setText(QFileInfo(currentVideoPath).fileName());
+    });
+
+    videoFileLabel->setText(QFileInfo(currentVideoPath).fileName());
+
+    /* 离开 Media：音乐继续；视频停止。 */
+    QObject::connect(pages, &QStackedWidget::currentChanged, [&](int index) {
+        if (index != 1 && mediaIsVideo) stop_video();
+    });
+
+    auto switch_media_mode = [&](bool video) {
+        if (video) {
+            /* 只切视图，不自动停止音乐。 */
+            mediaModes->setCurrentIndex(1);
+            audioModeButton->setChecked(false);
+            videoModeButton->setChecked(true);
+        } else {
+            if (mediaIsVideo) stop_video();
+            mediaModes->setCurrentIndex(0);
+            audioModeButton->setChecked(true);
+            videoModeButton->setChecked(false);
+        }
+    };
+
+    QObject::connect(audioModeButton, &QPushButton::clicked, [&]() { switch_media_mode(false); });
+    QObject::connect(videoModeButton, &QPushButton::clicked, [&]() { switch_media_mode(true); });
+
+    QObject::connect(mediaModes, &QStackedWidget::currentChanged, [&](int index) {
+        if (index != 1 && mediaIsVideo) stop_video();
+    });
+
+
+    /* 统一媒体状态：按当前视图决定更新音频还是视频 UI。 */
+    QObject::connect(mediaPlayer, &QMediaPlayer::stateChanged,
+                     [&](QMediaPlayer::State state) {
+        if (mediaIsVideo) {
+            if (state == QMediaPlayer::PlayingState) {
+                update_video_icons(true);
+                fsProgress->setEnabled(true);
+            } else if (state == QMediaPlayer::PausedState) {
+                update_video_icons(false);
+                fsProgress->setEnabled(false);
+            } else {
+                update_video_icons(false);
+                fsProgress->setEnabled(false);
+            }
+            return;
+        }
+
+        if (state == QMediaPlayer::PlayingState) {
+            global_audio_state = AudioPlaying;
+            set_play_icon(true);
+            audioProgress->setEnabled(true);
+            set_audio_status("Playing");
+        } else if (state == QMediaPlayer::PausedState) {
+            global_audio_state = AudioPaused;
+            set_play_icon(false);
+            audioProgress->setEnabled(false);
+            set_audio_status("Paused");
+        } else if (state == QMediaPlayer::StoppedState) {
+            if (global_audio_state != AudioError) {
+                global_audio_state = AudioIdle;
+                set_play_icon(false);
+                audioProgress->setEnabled(false);
+                set_audio_status("Stopped");
+            }
+        }
+    });
+
+    QObject::connect(mediaPlayer, &QMediaPlayer::mediaStatusChanged,
+                     [&](QMediaPlayer::MediaStatus status) {
+        if (status != QMediaPlayer::EndOfMedia) return;
+
+        if (mediaIsVideo) {
+            update_video_icons(false);
+            return;
+        }
+
+        if (repeatMode == AUDIO_REPEAT_ONE) {
+            mediaPlayer->setPosition(0);
+            mediaPlayer->play();
+        } else if (repeatMode == AUDIO_REPEAT_ALL) {
+            currentTrack = (currentTrack + 1) % playlist.size();
+            start_current_track();
         } else {
             global_audio_state = AudioIdle;
+            set_play_icon(false);
             set_audio_status("Stopped");
         }
     });
 
-    QObject::connect(audio_play, &QProcess::errorOccurred, [&](QProcess::ProcessError error) {
-        /* 手动操作触发的 terminate/超时 kill 会引发 Crashed 。
-         * 此时应视作主动停止，而非发生进程错误。
-         * 否则切歌先收到 errorrOccurred 再收到 finished 时，pendingTrack 会被误清除。 */
-        if (shuttingDown || (error == QProcess::Crashed && manualStop)) return;
-        
-        // if (audio_play->state() == QProcess::NotRunning) {
-        //     audio_stop_timer.stop();
-        // }  // 判断为没必要
-
-        /* 非手动 Crashed 以及其它进程错误*/
-        pendingTrack = -1;
-        processFailed = true;
-        global_audio_state = AudioError;
-        set_play_icon(false);
-        set_audio_status("Playback error");
-        qWarning() << "QProcess error:" << audio_process_error_name(error)
-                   << audio_play->errorString();
-        /* 发生 Crashed 进程错误时进程已死，不需要再停止，但进程状态可能仍为 Running；
-         * 发生非 Crashed 进程错误且进程仍在运行时，停止该进程 */ 
-        if (error != QProcess::Crashed && audio_play->state() != QProcess::NotRunning) {
-            audio_stop_timer.start(1000);
-            audio_play->terminate();
+    QObject::connect(mediaPlayer,
+                     static_cast<void (QMediaPlayer::*)(QMediaPlayer::Error)>(&QMediaPlayer::error),
+                     [&](QMediaPlayer::Error error) {
+        const QString errorText = mediaPlayer->errorString();
+        if (mediaIsVideo) {
+            update_video_icons(false);
+            qWarning() << "video error:" << error << errorText;
+        } else {
+            global_audio_state = AudioError;
+            set_play_icon(false);
+            set_audio_status("Playback error");
+            qWarning() << "audio error:" << error << errorText;
         }
     });
 
@@ -1137,13 +1748,16 @@ int main(int argc, char *argv[])
     QObject::connect(au_repeatButton, &QPushButton::clicked, [&]() {
         if (repeatMode == AUDIO_REPEAT_ALL) {
             repeatMode = AUDIO_REPEAT_ONE;
-            au_repeatButton->setText("Repeat: One");
+            au_repeatButton->setIcon(make_media_icon(MediaRepeatOne));
+            au_repeatButton->setToolTip("Repeat: One");
         } else if (repeatMode == AUDIO_REPEAT_ONE) {
             repeatMode = AUDIO_REPEAT_OFF;
-            au_repeatButton->setText("Repeat: Off");
+            au_repeatButton->setIcon(make_media_icon(MediaRepeatOff));
+            au_repeatButton->setToolTip("Repeat: Off");
         } else {
             repeatMode = AUDIO_REPEAT_ALL;
-            au_repeatButton->setText("Repeat: All");
+            au_repeatButton->setIcon(make_media_icon(MediaRepeat));
+            au_repeatButton->setToolTip("Repeat: All");
         }
     });
 
@@ -1158,19 +1772,13 @@ int main(int argc, char *argv[])
         dashVolumeLabel->setText(text);
         volumeChip->setText(text);
         miniVolumeBar->setValue(volumesApplied ? volume : 0);
-        volumeLabel->setText(volumesApplied ?
-            QString("Volume: %1%2").arg(volume).arg(volumeSaveFailed ? " (save failed)" : "") :
-            "Volume: error (retry +/-)");
-        volumeLabel->setToolTip(volumesApplied ?
-            "Headphone and speaker share this target; actual loudness may differ." :
-            (volumeApplyResult == AUDIO_MIXER_STATE_UNKNOWN ?
-             "Volume change and restoration failed. Press +/- to reapply all volumes." :
-             "Volume group was not applied. Press +/- to retry."));
+        volumePanelValue->setText(volumesApplied ? QString("%1%").arg(volume) : "ERR");
+        if (!volumeSlider->isSliderDown())
+            volumeSlider->setValue(volumesApplied ? volume : 0);
     };
     sync_volume_ui();
 
-    auto change_volume = [&](int delta) {
-        int next = app.settings.volume_headphone + delta;
+    auto apply_volume = [&](int next) {
         if (next < 0) next = 0;
         if (next > 100) next = 100;
 
@@ -1195,27 +1803,35 @@ int main(int argc, char *argv[])
         sync_volume_ui();
     };
 
-    QObject::connect(au_plusButton, &QPushButton::clicked, [&]() { change_volume(5); });
-    QObject::connect(au_subtractButton, &QPushButton::clicked, [&]() { change_volume(-5); });
+    auto change_volume = [&](int delta) {
+        apply_volume(app.settings.volume_headphone + delta);
+    };
+
+    QObject::connect(volumeChip, &QPushButton::clicked, [&]() {
+        if (volumePanel->isVisible()) {
+            volumePanel->hide();
+            return;
+        }
+        volumePanel->adjustSize();
+        volumePanel->move(window.width() - volumePanel->width() - 18, 64);
+        volumePanel->raise();
+        volumePanel->show();
+    });
+    QObject::connect(volumeMinus, &QPushButton::clicked, [&]() { change_volume(-5); });
+    QObject::connect(volumePlus, &QPushButton::clicked, [&]() { change_volume(5); });
+    QObject::connect(volumeSlider, &QSlider::sliderReleased, [&]() {
+        apply_volume(volumeSlider->value());
+    });
+
     QObject::connect(dashVolPlus, &QPushButton::clicked, [&]() { change_volume(5); });
     QObject::connect(dashVolMinus, &QPushButton::clicked, [&]() { change_volume(-5); });
 
-    /* waitForFinished 也可能触发 finished；先设 shuttingDown，禁止退出时自动续播。 */
+    /* 退出时先停媒体，再释放 GPS/配置。 */
     QObject::connect(&qt_app, &QCoreApplication::aboutToQuit, [&]() {
-        shuttingDown = true;          // 必须先置位，waitForFinished 也可能触发 finished 回调
+        shuttingDown = true;
         pendingTrack = -1;
         manualStop = true;
-        audio_stop_timer.stop();
-        if (audio_play->state() != QProcess::NotRunning) {
-            audio_play->terminate();
-            if (!audio_play->waitForFinished(1000)) {
-                audio_play->kill();
-                audio_play->waitForFinished(1000);
-            }
-        }
-        if (audio_play->state() != QProcess::NotRunning) {
-            log_warn("aplay still running after exit cleanup", "Audio");
-        }
+        stop_video();
     });
 
     /* ======================== 样式 ======================== */
@@ -1278,6 +1894,14 @@ int main(int argc, char *argv[])
         "  color: #5e7488;"
         "}"
         "QLabel#chip {"
+        "  background-color: #0c1620;"
+        "  border: 1px solid #223447;"
+        "  border-radius: 10px;"
+        "  padding: 7px 11px;"
+        "  font-size: 11px;"
+        "  color: #9fb3c7;"
+        "}"
+        "QPushButton#chip {"
         "  background-color: #0c1620;"
         "  border: 1px solid #223447;"
         "  border-radius: 10px;"
@@ -1408,6 +2032,124 @@ int main(int argc, char *argv[])
         "QLabel#infoText {"
         "  font-size: 14px;"
         "  color: #8ea6bb;"
+        "}"
+        "QPushButton#modeTab {"
+        "  background-color: #101a24;"
+        "  border: 1px solid #223447;"
+        "  border-radius: 12px;"
+        "  color: #8ea6bb;"
+        "  font-size: 14px;"
+        "  padding: 8px 20px;"
+        "}"
+        "QPushButton#modeTab:checked {"
+        "  background-color: #3ea6ff;"
+        "  color: #04121f;"
+        "  border-color: #3ea6ff;"
+        "}"
+        "QVideoWidget#videoSurface {"
+        "  background-color: #000000;"
+        "  border: 1px solid #223447;"
+        "  border-radius: 12px;"
+        "}"
+        "QLabel#videoPoster {"
+        "  background: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
+        "    stop:0 #101a24, stop:0.5 #1d2b39, stop:1 #101a24);"
+        "  border: 1px solid #223447;"
+        "  border-radius: 12px;"
+        "  color: #8ea6bb;"
+        "  font-size: 22px;"
+        "}"
+        "QListWidget#videoList {"
+        "  background-color: #0c1620;"
+        "  border: 1px solid #223447;"
+        "  border-radius: 12px;"
+        "  color: #c7d8e8;"
+        "  font-size: 13px;"
+        "  padding: 4px;"
+        "  outline: 0;"
+        "}"
+        "QListWidget#videoList::item {"
+        "  padding: 10px;"
+        "  border-radius: 8px;"
+        "}"
+        "QListWidget#videoList::item:selected {"
+        "  background-color: #18324a;"
+        "  color: #ffffff;"
+        "}"
+        "QSlider#audioProgress::groove:horizontal {"
+        "  height: 6px;"
+        "  background: #223447;"
+        "  border-radius: 3px;"
+        "}"
+        "QSlider#audioProgress::sub-page:horizontal {"
+        "  background: #3ea6ff;"
+        "  border-radius: 3px;"
+        "}"
+        "QSlider#audioProgress::handle:horizontal {"
+        "  width: 24px;"
+        "  margin: -9px 0;"
+        "  border-radius: 12px;"
+        "  background: #eef6fc;"
+        "}"
+        "QSlider#fsProgress::groove:horizontal {"
+        "  height: 6px;"
+        "  background: #223447;"
+        "  border-radius: 3px;"
+        "}"
+        "QSlider#fsProgress::sub-page:horizontal {"
+        "  background: #3ea6ff;"
+        "  border-radius: 3px;"
+        "}"
+        "QSlider#fsProgress::handle:horizontal {"
+        "  width: 28px;"
+        "  margin: -11px 0;"
+        "  border-radius: 14px;"
+        "  background: #eef6fc;"
+        "}"
+        "QFrame#volumePanel {"
+        "  background-color: #0d1822;"
+        "  border: 1px solid #2b455c;"
+        "  border-radius: 12px;"
+        "}"
+        "QWidget#fsOverlay {"
+        "  background-color: rgba(0, 0, 0, 185);"
+        "}"
+        "QSlider#volumeSlider::groove:horizontal {"
+        "  height: 6px;"
+        "  background: #223447;"
+        "  border-radius: 3px;"
+        "}"
+        "QSlider#volumeSlider::sub-page:horizontal {"
+        "  background: #3ea6ff;"
+        "  border-radius: 3px;"
+        "}"
+        "QSlider#volumeSlider::handle:horizontal {"
+        "  width: 22px;"
+        "  margin: -8px 0;"
+        "  border-radius: 11px;"
+        "  background: #eef6fc;"
+        "}"
+        "QScrollBar:vertical {"
+        "  background: #0c1620;"
+        "  width: 12px;"
+        "  margin: 0;"
+        "  border: none;"
+        "}"
+        "QScrollBar::handle:vertical {"
+        "  background: #3a566e;"
+        "  min-height: 28px;"
+        "  border-radius: 5px;"
+        "}"
+        "QScrollBar::handle:vertical:hover {"
+        "  background: #4d718e;"
+        "}"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
+        "  height: 0;"
+        "  border: none;"
+        "  background: none;"
+        "}"
+        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {"
+        "  background: none;"
         "}"
         "QPushButton#primaryButton {"
         "  background-color: #3ea6ff;"
