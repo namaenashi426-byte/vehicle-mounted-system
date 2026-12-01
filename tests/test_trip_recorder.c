@@ -66,10 +66,25 @@ int main(void)
     CHECK(trip_recorder_distance_km(&recorder) < 1.2);
 
     const char *path = trip_recorder_path(&recorder);
+    char saved_path[TRIP_RECORDER_PATH_LEN];
+    snprintf(saved_path, sizeof(saved_path), "%s", path);
     CHECK(count_lines(path) == 3);   /* header + 2 points */
     trip_recorder_close(&recorder);
     CHECK(!trip_recorder_is_recording(&recorder));
     CHECK(count_lines(path) == 3);
+
+    /* 重启后应续写同一文件并恢复累计值，而不是归零或新建。 */
+    TripRecorder resumed;
+    CHECK(trip_recorder_open(&resumed, dir) == 0);
+    CHECK(strcmp(trip_recorder_path(&resumed), saved_path) == 0);
+    CHECK(trip_recorder_points(&resumed) == 2);
+    CHECK(trip_recorder_distance_km(&resumed) > 1.0);
+    fix.valid = 1;
+    fix.lat = 39.9242;
+    CHECK(trip_recorder_add(&resumed, &fix) == 1);
+    CHECK(trip_recorder_points(&resumed) == 3);
+    trip_recorder_close(&resumed);
+    CHECK(count_lines(saved_path) == 4);
 
     char command[512];
     snprintf(command, sizeof(command), "rm -rf '%s'", dir);

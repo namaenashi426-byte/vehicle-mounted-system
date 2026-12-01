@@ -2,6 +2,7 @@
 
 #include "services/trip_recorder.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <math.h>
 #include <string.h>
@@ -48,6 +49,65 @@ static int ensure_dir(const char *dir)
     return 0;
 }
 
+static int find_latest_trip(const char *dir, char *path, size_t path_size)
+{
+    DIR *dp = opendir(dir);
+    if (!dp)
+        return -1;
+
+    char latest[TRIP_RECORDER_PATH_LEN] = {0};
+    struct dirent *entry;
+    while ((entry = readdir(dp)) != NULL) {
+        if (strncmp(entry->d_name, "trip_", 5) != 0)
+            continue;
+        const size_t len = strlen(entry->d_name);
+        if (len < 9 || strcmp(entry->d_name + len - 4, ".csv") != 0)
+            continue;
+        if (strcmp(entry->d_name, latest) > 0)
+            snprintf(latest, sizeof(latest), "%s", entry->d_name);
+    }
+    closedir(dp);
+
+    if (latest[0] == '\0')
+        return -1;
+    const int n = snprintf(path, path_size, "%s/%s", dir, latest);
+    return (n < 0 || (size_t)n >= path_size) ? -1 : 0;
+}
+
+static void load_existing_summary(TripRecorder *recorder)
+{
+    FILE *file = fopen(recorder->path, "r");
+    if (!file)
+        return;
+
+    char line[256];
+    if (!fgets(line, sizeof(line), file)) {
+        fclose(file);
+        return;
+    }
+
+    while (fgets(line, sizeof(line), file) != NULL) {
+        char wall[40];
+        double lat = 0.0;
+        double lon = 0.0;
+        long long utc = 0;
+        int ms = 0;
+        int quality = 0;
+        int satellites = 0;
+        double distance = 0.0;
+        if (sscanf(line, "%39[^,],%lf,%lf,%lld,%d,%d,%d,%lf",
+                   wall, &lat, &lon, &utc, &ms, &quality,
+                   &satellites, &distance) != 8)
+            continue;
+        recorder->last_lat = lat;
+        recorder->last_lon = lon;
+        recorder->has_last = 1;
+        recorder->distance_km = distance;
+        ++recorder->points;
+    }
+    fclose(file);
+}
+
 int trip_recorder_open(TripRecorder *recorder, const char *dir)
 {
     if (!recorder || !dir)
@@ -56,6 +116,19 @@ int trip_recorder_open(TripRecorder *recorder, const char *dir)
     memset(recorder, 0, sizeof(*recorder));
     if (ensure_dir(dir) != 0)
         return -1;
+
+    /*
+     * 续写目录中字典序最新的 trip_*.csv。
+     * 这样重启后距离/点数不会归零；要开始新行程由调用方选择新目录或后续显式 rotate。
+     */
+    if (find_latest_trip(dir, recorder->path, sizeof(recorder->path)) == 0) {
+        load_existing_summary(recorder);
+        recorder->file = fopen(recorder->path, "a");
+        if (!recorder->file)
+            return -1;
+        recorder->recording = 1;
+        return 0;
+    }
 
     const time_t now = time(NULL);
     struct tm local;

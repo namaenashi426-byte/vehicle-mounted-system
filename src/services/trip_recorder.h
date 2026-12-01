@@ -23,8 +23,8 @@ typedef struct {
     double last_lon;
 } TripRecorder;
 
-/* 创建 dir（必要时递归创建）并新建一个 trip_YYYYmmdd_HHMMSS.csv。
- * 0 成功，-1 失败。 */
+/* 创建 dir（必要时递归创建）；若已有 trip_*.csv，续写最新文件并恢复距离/点数，
+ * 否则新建 trip_YYYYmmdd_HHMMSS.csv。0 成功，-1 失败。 */
 int trip_recorder_open(TripRecorder *recorder, const char *dir);
 
 /* 追加一个有效定位；无效/重复点忽略。
