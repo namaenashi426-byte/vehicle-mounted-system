@@ -2465,29 +2465,39 @@ int main(int argc, char *argv[])
     };
     sync_volume_ui();
 
-    auto apply_volume = [&](int next) {
+    auto set_volume_live = [&](int next) {
         if (next < 0) next = 0;
         if (next > 100) next = 100;
 
-        /* 到达 0/100 后重复点击不再写声卡或配置。
-         * 若之前应用或保存失败，仍允许同一按键重试，不能被边界判断挡住。 */
-        if (volumesApplied && next == app.settings.volume_headphone && !volumeSaveFailed) return;
         if (!volumesApplied || next != app.settings.volume_headphone) {
             volumeApplyResult = audio_mixer_apply_volumes(app.settings.volume_playback, next);
             if (volumeApplyResult != AUDIO_MIXER_OK) {
                 volumesApplied = false;
                 sync_volume_ui();
-                return;               // 保留原设置，不把部分成功写进配置
+                return false;
             }
             app.settings.volume_headphone = next;
             app.settings.volume_speaker = next;
             volumesApplied = true;
         }
-        /* 先改声卡成功，再保存目标值。保存失败不撤销用户已经听到的音量变化。
-         * 若下一次只是重试相同值的保存，不必再次访问声卡。 */
-        volumeSaveFailed = settings_save(&app.settings, SETTINGS) != 0;
-        if (volumeSaveFailed) qWarning() << "settings_save failed:" << std::strerror(errno);
         sync_volume_ui();
+        return true;
+    };
+
+    auto save_volume = [&]() {
+        volumeSaveFailed = settings_save(&app.settings, SETTINGS) != 0;
+        if (volumeSaveFailed) {
+            qWarning() << "settings_save failed:" << std::strerror(errno);
+            settingsStatus->setText("Volume applied, but settings save failed.");
+        } else {
+            settingsStatus->setText("Volume applied and saved.");
+        }
+        sync_volume_ui();
+    };
+
+    auto apply_volume = [&](int next) {
+        if (set_volume_live(next))
+            save_volume();
     };
 
     auto change_volume = [&](int delta) {
@@ -2506,14 +2516,24 @@ int main(int argc, char *argv[])
     });
     QObject::connect(volumeMinus, &QPushButton::clicked, [&]() { change_volume(-5); });
     QObject::connect(volumePlus, &QPushButton::clicked, [&]() { change_volume(5); });
+    QObject::connect(volumeSlider, &QSlider::valueChanged, [&](int value) {
+        if (set_volume_live(value))
+            settingsStatus->setText(
+                QString("Volume preview: %1% (release to save)").arg(value));
+    });
     QObject::connect(volumeSlider, &QSlider::sliderReleased, [&]() {
-        apply_volume(volumeSlider->value());
+        if (set_volume_live(volumeSlider->value()))
+            save_volume();
     });
     QObject::connect(settingsVolume, &QSlider::valueChanged, [&](int value) {
         settingsVolumeValue->setText(QString::number(value) + "%");
+        if (set_volume_live(value))
+            settingsStatus->setText(
+                QString("Volume preview: %1% (release to save)").arg(value));
     });
     QObject::connect(settingsVolume, &QSlider::sliderReleased, [&]() {
-        apply_volume(settingsVolume->value());
+        if (set_volume_live(settingsVolume->value()))
+            save_volume();
     });
 
     QObject::connect(dashVolPlus, &QPushButton::clicked, [&]() { change_volume(5); });
