@@ -63,6 +63,7 @@
 extern "C" {
     #include <app/app.h>
     #include <services/audio_mixer.h>
+    #include <services/trip_recorder.h>
 }
 
 #define DEBUG    LOG_LEVEL_DEBUG
@@ -167,18 +168,6 @@ enum MediaIconType
     MediaVolumeMinus,
     MediaVolumePlus,
 };
-
-/* 大圆距离，单位 km；只用于行程累计，不承担地图投影。 */
-static double haversine_km(double lat1, double lon1, double lat2, double lon2)
-{
-    const double rad = M_PI / 180.0;
-    const double dLat = (lat2 - lat1) * rad;
-    const double dLon = (lon2 - lon1) * rad;
-    const double a = std::sin(dLat / 2) * std::sin(dLat / 2) +
-        std::cos(lat1 * rad) * std::cos(lat2 * rad) *
-        std::sin(dLon / 2) * std::sin(dLon / 2);
-    return 6371.0088 * 2.0 * std::atan2(std::sqrt(a), std::sqrt(1.0 - a));
-}
 
 static QIcon make_media_icon(MediaIconType type)
 {
@@ -532,6 +521,10 @@ int main(int argc, char *argv[])
         log_err("app init failed !", NULL);
         return 1;
     }
+
+    TripRecorder trip;
+    if (trip_recorder_open(&trip, "/opt/vehicle/data/trips") != 0)
+        log_warn("trip recorder could not open /opt/vehicle/data/trips", "GPS");
 
     /*
      * 启动音量：先统一配置，再应用整组控件。
@@ -934,18 +927,16 @@ int main(int argc, char *argv[])
     gpsFixLabel->setObjectName("modeText");
     QLabel* gpsCoordLabel = new QLabel("--");
     gpsCoordLabel->setObjectName("infoText");
-    QLabel* gpsTripLabel = new QLabel("0.00 km · 0 points");
+    QLabel* gpsTripLabel = new QLabel;
     gpsTripLabel->setObjectName("infoText");
+    gpsTripLabel->setText(QString("%1 km · %2 points")
+        .arg(trip_recorder_distance_km(&trip), 0, 'f', 2)
+        .arg(trip_recorder_points(&trip)));
+    gpsTripLabel->setToolTip(QString::fromLocal8Bit(trip_recorder_path(&trip)));
     gpsCardLayout->addWidget(gpsCardTitle);
     gpsCardLayout->addWidget(gpsFixLabel);
     gpsCardLayout->addWidget(gpsCoordLabel);
     gpsCardLayout->addWidget(gpsTripLabel);
-
-    double tripKm = 0.0;
-    int tripPoints = 0;
-    bool haveTripPoint = false;
-    double lastLat = 0.0;
-    double lastLon = 0.0;
 
     rightColumn->addWidget(mediaCard, 1);
     rightColumn->addWidget(gpsCard, 0);
@@ -1658,14 +1649,7 @@ int main(int argc, char *argv[])
                     .arg(app.fix.lon, 0, 'f', 5));
 
             if (app.gps_updated) {
-                if (haveTripPoint)
-                    tripKm += haversine_km(lastLat, lastLon,
-                                           app.fix.lat, app.fix.lon);
-                lastLat = app.fix.lat;
-                lastLon = app.fix.lon;
-                haveTripPoint = true;
-                if (app.fix.fix_quality > 0)
-                    ++tripPoints;
+                trip_recorder_add(&trip, &app.fix);
             }
         } else {
             gpsChip->setText("GPS · NO FIX");
@@ -1673,9 +1657,10 @@ int main(int argc, char *argv[])
             gpsCoordLabel->setText("--");
         }
         gpsTripLabel->setText(
-            QString("%1 km · %2 points")
-                .arg(tripKm, 0, 'f', 2)
-                .arg(tripPoints));
+            QString("%1 km · %2 points%3")
+                .arg(trip_recorder_distance_km(&trip), 0, 'f', 2)
+                .arg(trip_recorder_points(&trip))
+                .arg(trip_recorder_is_recording(&trip) ? "" : " · REC ERR"));
 
         const QString warnings =
             QString(app_warnings_parse(static_cast<WarningFlag>(app_get_warnings())));
@@ -2112,6 +2097,7 @@ int main(int argc, char *argv[])
     QObject::connect(&qt_app, &QCoreApplication::aboutToQuit, [&]() {
         shuttingDown = true;
         stop_video();
+        trip_recorder_close(&trip);
     });
 
     /* ======================== 样式 ======================== */

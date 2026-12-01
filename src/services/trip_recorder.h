@@ -1,0 +1,46 @@
+#ifndef TRIP_RECORDER_H
+#define TRIP_RECORDER_H
+
+#include <stddef.h>
+#include <stdio.h>
+
+#include "services/nmea.h"
+
+#define TRIP_RECORDER_PATH_LEN 256
+
+/*
+ * 行程记录器：只负责有效定位点、距离累计和 CSV 追加。
+ * 不把 GGA 的 hhmmss 当成完整日期时间；wall_time 由本机时钟单独记录。
+ */
+typedef struct {
+    FILE *file;
+    char path[TRIP_RECORDER_PATH_LEN];
+    double distance_km;
+    int points;
+    int recording;
+    int has_last;
+    double last_lat;
+    double last_lon;
+} TripRecorder;
+
+/* 创建 dir（必要时递归创建）并新建一个 trip_YYYYmmdd_HHMMSS.csv。
+ * 0 成功，-1 失败。 */
+int trip_recorder_open(TripRecorder *recorder, const char *dir);
+
+/* 追加一个有效定位；无效/重复点忽略。
+ * 1 已写入，0 忽略，-1 写失败（recording 会被置 0）。 */
+int trip_recorder_add(TripRecorder *recorder, const GpsFix *fix);
+
+/* 关闭文件；可重复调用。 */
+void trip_recorder_close(TripRecorder *recorder);
+
+double trip_recorder_distance_km(const TripRecorder *recorder);
+int trip_recorder_points(const TripRecorder *recorder);
+int trip_recorder_is_recording(const TripRecorder *recorder);
+const char *trip_recorder_path(const TripRecorder *recorder);
+
+/* 测试/复用用的大圆距离，单位 km。 */
+double trip_recorder_haversine_km(double lat1, double lon1,
+                                  double lat2, double lon2);
+
+#endif

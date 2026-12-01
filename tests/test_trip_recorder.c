@@ -1,0 +1,78 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "services/trip_recorder.h"
+
+#define CHECK(cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        return 1; \
+    } \
+} while (0)
+
+static int count_lines(const char *path)
+{
+    FILE *file = fopen(path, "r");
+    if (!file)
+        return -1;
+    int lines = 0;
+    int c;
+    while ((c = fgetc(file)) != EOF) {
+        if (c == '\n')
+            ++lines;
+    }
+    fclose(file);
+    return lines;
+}
+
+int main(void)
+{
+    char dir[] = "/tmp/trip-recorder-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+
+    TripRecorder recorder;
+    CHECK(trip_recorder_open(&recorder, dir) == 0);
+    CHECK(trip_recorder_is_recording(&recorder));
+    CHECK(strstr(trip_recorder_path(&recorder), "trip_") != NULL);
+
+    GpsFix fix = {0};
+    fix.valid = 1;
+    fix.fix_quality = 1;
+    fix.satellites = 8;
+    fix.lat = 39.9042;
+    fix.lon = 116.4074;
+    CHECK(trip_recorder_add(&recorder, &fix) == 1);
+
+    /* 同一位置漂移不足 1m：不重复写点。 */
+    fix.lat += 0.000001;
+    CHECK(trip_recorder_add(&recorder, &fix) == 0);
+
+    /* 约 1.1km 的第二个点。 */
+    fix.lat = 39.9142;
+    fix.lon = 116.4074;
+    CHECK(trip_recorder_add(&recorder, &fix) == 1);
+
+    /* 无 fix 不写入。 */
+    fix.valid = 0;
+    CHECK(trip_recorder_add(&recorder, &fix) == 0);
+
+    CHECK(trip_recorder_points(&recorder) == 2);
+    CHECK(trip_recorder_distance_km(&recorder) > 1.0);
+    CHECK(trip_recorder_distance_km(&recorder) < 1.2);
+
+    const char *path = trip_recorder_path(&recorder);
+    CHECK(count_lines(path) == 3);   /* header + 2 points */
+    trip_recorder_close(&recorder);
+    CHECK(!trip_recorder_is_recording(&recorder));
+    CHECK(count_lines(path) == 3);
+
+    char command[512];
+    snprintf(command, sizeof(command), "rm -rf '%s'", dir);
+    CHECK(system(command) == 0);
+    return 0;
+}

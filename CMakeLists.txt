@@ -22,6 +22,7 @@ add_library(vehicle_core STATIC
     src/services/nmea.c
     src/services/gps_queue.c
     src/services/audio_mixer.c
+    src/services/trip_recorder.c
 )
 
 # 指定 include 头文件查找目录 src, PUBLIC 表示让任何链接了该库的目标自动获得
@@ -32,6 +33,7 @@ target_include_directories(vehicle_core PUBLIC
 target_link_libraries(vehicle_core PUBLIC
     Threads::Threads
     asound
+    m
 )
 
 # C 可执行文件

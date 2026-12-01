@@ -1,0 +1,159 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "services/trip_recorder.h"
+
+#include <errno.h>
+#include <math.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <time.h>
+
+#define TRIP_EARTH_RADIUS_KM 6371.0088
+#define TRIP_MIN_MOVE_KM 0.001   /* 1 米：过滤静止漂移，避免距离虚增 */
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+double trip_recorder_haversine_km(double lat1, double lon1,
+                                  double lat2, double lon2)
+{
+    const double rad = M_PI / 180.0;
+    const double dlat = (lat2 - lat1) * rad;
+    const double dlon = (lon2 - lon1) * rad;
+    const double a = sin(dlat / 2.0) * sin(dlat / 2.0) +
+        cos(lat1 * rad) * cos(lat2 * rad) *
+        sin(dlon / 2.0) * sin(dlon / 2.0);
+    return TRIP_EARTH_RADIUS_KM * 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
+}
+
+static int ensure_dir(const char *dir)
+{
+    char path[TRIP_RECORDER_PATH_LEN];
+    const size_t len = strlen(dir);
+    if (len == 0 || len >= sizeof(path))
+        return -1;
+
+    memcpy(path, dir, len + 1);
+    for (char *p = path + 1; *p != '\0'; ++p) {
+        if (*p != '/')
+            continue;
+        *p = '\0';
+        if (mkdir(path, 0755) != 0 && errno != EEXIST)
+            return -1;
+        *p = '/';
+    }
+    if (mkdir(path, 0755) != 0 && errno != EEXIST)
+        return -1;
+    return 0;
+}
+
+int trip_recorder_open(TripRecorder *recorder, const char *dir)
+{
+    if (!recorder || !dir)
+        return -1;
+
+    memset(recorder, 0, sizeof(*recorder));
+    if (ensure_dir(dir) != 0)
+        return -1;
+
+    const time_t now = time(NULL);
+    struct tm local;
+    if (localtime_r(&now, &local) == NULL)
+        return -1;
+
+    char stamp[32];
+    if (strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local) == 0)
+        return -1;
+
+    const int n = snprintf(recorder->path, sizeof(recorder->path),
+                           "%s/trip_%s.csv", dir, stamp);
+    if (n < 0 || (size_t)n >= sizeof(recorder->path))
+        return -1;
+
+    recorder->file = fopen(recorder->path, "w");
+    if (!recorder->file)
+        return -1;
+
+    if (fprintf(recorder->file,
+                "wall_time,lat,lon,utc_time,utc_ms,fix_quality,satellites,distance_km\n") < 0 ||
+        fflush(recorder->file) != 0) {
+        fclose(recorder->file);
+        recorder->file = NULL;
+        return -1;
+    }
+
+    recorder->recording = 1;
+    return 0;
+}
+
+int trip_recorder_add(TripRecorder *recorder, const GpsFix *fix)
+{
+    if (!recorder || !fix || !recorder->recording || !recorder->file)
+        return -1;
+    if (!fix->valid || fix->fix_quality <= 0)
+        return 0;
+    if (fix->lat < -90.0 || fix->lat > 90.0 ||
+        fix->lon < -180.0 || fix->lon > 180.0)
+        return 0;
+
+    double delta = 0.0;
+    if (recorder->has_last) {
+        delta = trip_recorder_haversine_km(
+            recorder->last_lat, recorder->last_lon, fix->lat, fix->lon);
+        if (delta < TRIP_MIN_MOVE_KM)
+            return 0;
+    }
+
+    const time_t now = time(NULL);
+    struct tm local;
+    char wall[32] = "--";
+    if (localtime_r(&now, &local) != NULL)
+        strftime(wall, sizeof(wall), "%Y-%m-%d %H:%M:%S", &local);
+
+    if (fprintf(recorder->file, "%s,%.7f,%.7f,%lld,%d,%d,%d,%.6f\n",
+                wall, fix->lat, fix->lon, fix->utc_time,
+                fix->utc_millisecond, fix->fix_quality, fix->satellites,
+                recorder->distance_km + delta) < 0 ||
+        fflush(recorder->file) != 0) {
+        recorder->recording = 0;
+        return -1;
+    }
+
+    recorder->distance_km += delta;
+    recorder->last_lat = fix->lat;
+    recorder->last_lon = fix->lon;
+    recorder->has_last = 1;
+    ++recorder->points;
+    return 1;
+}
+
+void trip_recorder_close(TripRecorder *recorder)
+{
+    if (!recorder)
+        return;
+    if (recorder->file)
+        fclose(recorder->file);
+    recorder->file = NULL;
+    recorder->recording = 0;
+}
+
+double trip_recorder_distance_km(const TripRecorder *recorder)
+{
+    return recorder ? recorder->distance_km : 0.0;
+}
+
+int trip_recorder_points(const TripRecorder *recorder)
+{
+    return recorder ? recorder->points : 0;
+}
+
+int trip_recorder_is_recording(const TripRecorder *recorder)
+{
+    return recorder && recorder->recording;
+}
+
+const char *trip_recorder_path(const TripRecorder *recorder)
+{
+    return recorder ? recorder->path : "";
+}
