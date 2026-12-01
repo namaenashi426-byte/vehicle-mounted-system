@@ -470,12 +470,11 @@ public:
     }
     std::function<void()> onClick;
     std::function<void()> onDoubleClick;
-    std::function<void()> onLongPress;
-    std::function<void()> onLongPressEnd;
     std::function<void(int dx)> onSwipe;
     std::function<void(int dx)> onHorizontalPreview;
     std::function<void(int x, int dy)> onVerticalMove;
     std::function<void(int x)> onVerticalEnd;
+    std::function<void()> onSeekCancel;
     std::function<bool()> controlsVisible;
     std::function<void()> onHideControls;
     std::function<bool()> multiTouchActive;
@@ -515,19 +514,11 @@ protected:
             return;
         }
         m_pressed = true;
-        m_longPress = false;
-        m_longPressCancelled = false;
         m_verticalMoved = false;
         m_horizontalMoved = false;
         m_verticalReportedDy = 0;
         m_pressTimer.start();
         m_pressPos = event->pos();
-        QTimer::singleShot(650, this, [this]() {
-            if (!m_pressed || m_longPress || m_longPressCancelled) return;
-            m_longPress = true;
-            m_hasLastTap = false;
-            if (onLongPress) onLongPress();
-        });
         QWidget::mousePressEvent(event);
     }
 
@@ -539,14 +530,13 @@ protected:
         }
         if (m_pressed) {
             const QPoint delta = event->pos() - m_pressPos;
-            if (qAbs(delta.x()) > 12 || qAbs(delta.y()) > 12)
-                m_longPressCancelled = true;
 
             /* 左右优先，并把阈值放大到 80px；纵向阈值 40px。 */
             if (qAbs(delta.x()) >= 80) {
                 m_horizontalMoved = true;
                 m_verticalMoved = false;
-                if (onHorizontalPreview)
+                /* 短于 100ms 的快速伪拖动不显示预览，避免“指示条变了却没 seek”。 */
+                if (m_pressTimer.elapsed() >= 100 && onHorizontalPreview)
                     onHorizontalPreview(delta.x());
                 return;
             }
@@ -569,12 +559,8 @@ protected:
         m_pressed = false;
         if (!wasPressed || m_multiTouch ||
             (multiTouchActive && multiTouchActive())) {
+            if (onSeekCancel) onSeekCancel();
             event->accept();
-            return;
-        }
-        if (m_longPress) {
-            m_longPress = false;
-            if (onLongPressEnd) onLongPressEnd();
             return;
         }
         const int dx = event->pos().x() - m_pressPos.x();
@@ -584,6 +570,7 @@ protected:
         if ((qAbs(dx) >= 40 || qAbs(dy) >= 40) &&
             m_pressTimer.elapsed() < 100) {
             m_hasLastTap = false;
+            if (onSeekCancel) onSeekCancel();
             return;
         }
 
@@ -654,8 +641,6 @@ private:
     QPoint m_pressPos;
     QPoint m_lastTapPos;
     bool m_pressed = false;
-    bool m_longPress = false;
-    bool m_longPressCancelled = false;
     bool m_multiTouch = false;
     bool m_verticalMoved = false;
     bool m_horizontalMoved = false;
@@ -1654,15 +1639,9 @@ int main(int argc, char *argv[])
     QLabel* fsFileName = new QLabel(QFileInfo(currentVideoPath).fileName());
     fsFileName->setObjectName("fsFileName");
     fsFileName->setStyleSheet("color: #eef6fc; font-size: 14px; font-weight: 600;");
-    QLabel* fsRateLabel = new QLabel("2×");
-    fsRateLabel->setStyleSheet(
-        "color: #04121f; background: #5ce1a4; border-radius: 8px;"
-        "padding: 2px 8px; font-weight: 700;");
-    fsRateLabel->hide();
     QHBoxLayout* fsHeaderRow = new QHBoxLayout;
     fsHeaderRow->addWidget(fsFileName);
     fsHeaderRow->addStretch();
-    fsHeaderRow->addWidget(fsRateLabel);
     QHBoxLayout* fullscreenControls = new QHBoxLayout;
     fullscreenControls->setContentsMargins(0, 0, 0, 0);
     fullscreenControls->setSpacing(10);
@@ -2221,6 +2200,10 @@ int main(int argc, char *argv[])
     mediaPlayer->setVolume(50);
     bool mediaIsVideo = false;
     bool videoSeeking = false;
+    qint64 videoSeekTarget = -1;
+    bool videoSeekWasPlaying = false;
+    QTimer videoSeekPoll;
+    QElapsedTimer videoSeekElapsed;
     QTimer fsControlsTimer;
     fsControlsTimer.setSingleShot(true);
 
@@ -2263,6 +2246,43 @@ int main(int argc, char *argv[])
             ? fsProgress->value() : position;
         fsTime->setText(format_time(shown) + " / " + format_time(duration));
     };
+    auto finish_video_seek = [&](bool force) {
+        if (videoSeekTarget < 0) return;
+        if (!force && mediaIsVideo) {
+            const qint64 pos = mediaPlayer->position();
+            if (qAbs(pos - videoSeekTarget) > 1000 &&
+                videoSeekElapsed.elapsed() < 1500)
+                return;
+        }
+        const bool wasPlaying = videoSeekWasPlaying;
+        videoSeeking = false;
+        videoSeekTarget = -1;
+        videoSeekPoll.stop();
+        if (mediaIsVideo && wasPlaying)
+            mediaPlayer->play();
+        update_video_progress();
+        fsControlsTimer.start(3000);
+    };
+
+    auto start_video_seek = [&](qint64 target) {
+        if (!mediaIsVideo) return;
+        const qint64 duration = mediaPlayer->duration();
+        if (duration > 0)
+            target = qBound<qint64>(0, target, duration);
+        videoSeekTarget = target;
+        videoSeekWasPlaying = mediaPlayer->state() == QMediaPlayer::PlayingState;
+        videoSeeking = true;
+        mediaPlayer->pause();
+        mediaPlayer->setPosition(target);
+        fsProgress->setValue(static_cast<int>(target));
+        update_video_progress();
+        videoSeekElapsed.start();
+        videoSeekPoll.start(50);
+    };
+    QObject::connect(&videoSeekPoll, &QTimer::timeout, [&]() {
+        finish_video_seek(false);
+    });
+
     QObject::connect(mediaPlayer, &QMediaPlayer::durationChanged,
                      [&](qint64) { update_video_progress(); });
     QObject::connect(mediaPlayer, &QMediaPlayer::positionChanged,
@@ -2279,21 +2299,7 @@ int main(int argc, char *argv[])
     });
     QObject::connect(fsProgress, &QSlider::sliderReleased, [&]() {
         if (!mediaIsVideo) return;
-        const qint64 target = fsProgress->value();
-        const bool wasPlaying = mediaPlayer->state() == QMediaPlayer::PlayingState;
-        videoSeeking = true;
-        mediaPlayer->pause();
-        mediaPlayer->setPosition(target);
-        fsProgress->setValue(static_cast<int>(target));
-        update_video_progress();
-        QTimer::singleShot(300, &window, [&, wasPlaying]() {
-            if (!mediaIsVideo) return;
-            if (wasPlaying)
-                mediaPlayer->play();
-            videoSeeking = false;
-            update_video_progress();
-            fsControlsTimer.start(3000);
-        });
+        start_video_seek(fsProgress->value());
     });
 
     QTimer timer_ui;
@@ -2561,9 +2567,9 @@ int main(int argc, char *argv[])
         }
         mediaIsVideo = false;
         videoSeeking = false;
+        videoSeekTarget = -1;
+        videoSeekPoll.stop();
         videoFullscreen = false;
-        mediaPlayer->setPlaybackRate(1.0);
-        fsRateLabel->hide();
         fsAdjustIndicator->hide();
         fsAdjustTimer->stop();
         hide_fs_controls();
@@ -2580,8 +2586,8 @@ int main(int argc, char *argv[])
     auto begin_video_playback = [&]() {
         mediaIsVideo = true;
         videoSeeking = false;
-        mediaPlayer->setPlaybackRate(1.0);
-        fsRateLabel->hide();
+        videoSeekTarget = -1;
+        videoSeekPoll.stop();
         fsAdjustIndicator->hide();
         fsAdjustTimer->stop();
         fsFileName->setText(QFileInfo(currentVideoPath).fileName());
@@ -2628,37 +2634,14 @@ int main(int argc, char *argv[])
         const qint64 delta = duration * dx / fullscreenVideo->width() / 2;
         const qint64 target = qBound<qint64>(
             0, mediaPlayer->position() + delta, duration);
-        const bool wasPlaying = mediaPlayer->state() == QMediaPlayer::PlayingState;
-        videoSeeking = true;
-        mediaPlayer->pause();
-        mediaPlayer->setPosition(target);
-        fsProgress->setValue(static_cast<int>(target));
-        update_video_progress();
+        start_video_seek(target);
         hide_fs_controls();
-        QTimer::singleShot(250, &window, [&, wasPlaying]() {
-            if (!mediaIsVideo) return;
-            if (wasPlaying)
-                mediaPlayer->play();
-            videoSeeking = false;
-            update_video_progress();
-        });
     };
 
     fullscreenVideo->onDoubleClick = [&]() {
         if (!mediaIsVideo) return;
         play_or_pause_video();
         hide_fs_controls();
-    };
-    fullscreenVideo->onLongPress = [&]() {
-        if (!mediaIsVideo || mediaPlayer->state() != QMediaPlayer::PlayingState)
-            return;
-        mediaPlayer->setPlaybackRate(2.0);
-        fsRateLabel->show();
-    };
-    fullscreenVideo->onLongPressEnd = [&]() {
-        if (mediaIsVideo)
-            mediaPlayer->setPlaybackRate(1.0);
-        fsRateLabel->hide();
     };
     auto show_seek_preview = [&](int dx) {
         if (!mediaIsVideo) return;
@@ -2678,6 +2661,10 @@ int main(int argc, char *argv[])
     };
     fullscreenVideo->onHorizontalPreview = [&](int dx) {
         show_seek_preview(dx);
+    };
+    fullscreenVideo->onSeekCancel = [&]() {
+        fsAdjustIndicator->hide();
+        fsAdjustTimer->stop();
     };
     fullscreenVideo->onSwipe = [&](int dx) {
         show_seek_preview(dx);
