@@ -38,7 +38,9 @@
 #include <QStyle>
 #include <QIcon>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QTextStream>
 #include <QListWidget>
 #include <QSlider>
 #include <QVector>
@@ -72,6 +74,8 @@ extern "C" {
 #define AUDIO_TEST_FILE  "/opt/vehicle/media/test.wav"
 #define VIDEO_TEST_FILE "/opt/vehicle/media/video_480_12fps.mp4"
 #define VIDEO_DIR        "/opt/vehicle/media"
+#define BACKLIGHT_BRIGHTNESS "/sys/class/backlight/backlight/brightness"
+#define BACKLIGHT_MAX        "/sys/class/backlight/backlight/max_brightness"
 
 /* 信号处理器只设标志；UI 定时器在主线程中执行正常退出。 */
 static volatile std::sig_atomic_t exit_requested = 0;
@@ -1213,15 +1217,163 @@ int main(int argc, char *argv[])
     QWidget* settingsPage = new QWidget;
     QVBoxLayout* settingsLayout = new QVBoxLayout(settingsPage);
     settingsLayout->setContentsMargins(26, 20, 26, 20);
+    settingsLayout->setSpacing(14);
 
+    QHBoxLayout* settingsHeader = new QHBoxLayout;
     QLabel* settingsTitle = new QLabel("SETTINGS");
     settingsTitle->setObjectName("pageTitle");
-    settingsLayout->addWidget(settingsTitle);
+    QLabel* settingsSubtitle = new QLabel("PREFERENCES");
+    settingsSubtitle->setObjectName("eyebrow");
+    settingsHeader->addWidget(settingsTitle);
+    settingsHeader->addStretch();
+    settingsHeader->addWidget(settingsSubtitle);
+    settingsLayout->addLayout(settingsHeader);
 
-    QLabel* settingsPlaceholder = new QLabel("Settings page reserved for the next module.");
-    settingsPlaceholder->setObjectName("infoText");
-    settingsLayout->addWidget(settingsPlaceholder);
+    QHBoxLayout* settingsCards = new QHBoxLayout;
+    settingsCards->setSpacing(14);
+
+    QFrame* displayCard = new QFrame;
+    displayCard->setObjectName("card");
+    QVBoxLayout* displayLayout = new QVBoxLayout(displayCard);
+    displayLayout->setContentsMargins(20, 18, 20, 18);
+    displayLayout->setSpacing(10);
+    QLabel* displayEyebrow = new QLabel("DISPLAY");
+    displayEyebrow->setObjectName("eyebrow");
+    QLabel* brightnessTitle = new QLabel("Brightness");
+    brightnessTitle->setObjectName("sectionTitle");
+    QHBoxLayout* brightnessRow = new QHBoxLayout;
+    QSlider* brightnessSlider = new QSlider(Qt::Horizontal);
+    brightnessSlider->setObjectName("settingsSlider");
+    brightnessSlider->setRange(0, 100);
+    brightnessSlider->setValue(app.settings.brightness);
+    brightnessSlider->setFocusPolicy(Qt::NoFocus);
+    QLabel* brightnessValue = new QLabel(QString::number(app.settings.brightness) + "%");
+    brightnessValue->setObjectName("infoText");
+    brightnessRow->addWidget(brightnessSlider, 1);
+    brightnessRow->addWidget(brightnessValue);
+
+    int backlightMax = 0;
+    {
+        QFile maxFile(BACKLIGHT_MAX);
+        if (maxFile.open(QIODevice::ReadOnly | QIODevice::Text))
+            backlightMax = QString::fromLatin1(maxFile.readAll()).trimmed().toInt();
+    }
+    brightnessSlider->setEnabled(backlightMax > 0);
+
+    QLabel* unitsTitle = new QLabel("Speed units");
+    unitsTitle->setObjectName("sectionTitle");
+    QHBoxLayout* unitsRow = new QHBoxLayout;
+    QPushButton* kmhButton = new QPushButton("KM/H");
+    QPushButton* mphButton = new QPushButton("MPH");
+    kmhButton->setObjectName("modeTab");
+    mphButton->setObjectName("modeTab");
+    kmhButton->setCheckable(true);
+    mphButton->setCheckable(true);
+    kmhButton->setFocusPolicy(Qt::NoFocus);
+    mphButton->setFocusPolicy(Qt::NoFocus);
+    const bool imperial = app.settings.units_speed == 0;
+    kmhButton->setChecked(!imperial);
+    mphButton->setChecked(imperial);
+    speedUnit->setText(imperial ? "mph" : "km/h");
+    unitsRow->addWidget(kmhButton);
+    unitsRow->addWidget(mphButton);
+    unitsRow->addStretch();
+    displayLayout->addWidget(displayEyebrow);
+    displayLayout->addWidget(brightnessTitle);
+    displayLayout->addLayout(brightnessRow);
+    displayLayout->addSpacing(6);
+    displayLayout->addWidget(unitsTitle);
+    displayLayout->addLayout(unitsRow);
+    displayLayout->addStretch();
+
+    QFrame* audioCard = new QFrame;
+    audioCard->setObjectName("card");
+    QVBoxLayout* audioCardLayout = new QVBoxLayout(audioCard);
+    audioCardLayout->setContentsMargins(20, 18, 20, 18);
+    audioCardLayout->setSpacing(10);
+    QLabel* audioEyebrow = new QLabel("AUDIO");
+    audioEyebrow->setObjectName("eyebrow");
+    QLabel* volumeTitle = new QLabel("Volume");
+    volumeTitle->setObjectName("sectionTitle");
+    QHBoxLayout* settingsVolumeRow = new QHBoxLayout;
+    QSlider* settingsVolume = new QSlider(Qt::Horizontal);
+    settingsVolume->setObjectName("settingsSlider");
+    settingsVolume->setRange(0, 100);
+    settingsVolume->setValue(app.settings.volume_headphone);
+    settingsVolume->setFocusPolicy(Qt::NoFocus);
+    QLabel* settingsVolumeValue = new QLabel(QString::number(app.settings.volume_headphone) + "%");
+    settingsVolumeValue->setObjectName("infoText");
+    settingsVolumeRow->addWidget(settingsVolume, 1);
+    settingsVolumeRow->addWidget(settingsVolumeValue);
+    QLabel* volumeHint = new QLabel("Shared with the status-bar volume panel.");
+    volumeHint->setObjectName("infoText");
+    volumeHint->setWordWrap(true);
+    audioCardLayout->addWidget(audioEyebrow);
+    audioCardLayout->addWidget(volumeTitle);
+    audioCardLayout->addLayout(settingsVolumeRow);
+    audioCardLayout->addWidget(volumeHint);
+    audioCardLayout->addStretch();
+
+    settingsCards->addWidget(displayCard, 1);
+    settingsCards->addWidget(audioCard, 1);
+    settingsLayout->addLayout(settingsCards);
+
+    QLabel* settingsStatus = new QLabel(
+        backlightMax > 0 ? "Changes are saved to /opt/vehicle/config/settings.conf"
+                         : "Backlight interface not found; brightness is read-only.");
+    settingsStatus->setObjectName("infoText");
+    settingsLayout->addWidget(settingsStatus);
     settingsLayout->addStretch();
+
+    auto apply_brightness = [&](int percent) {
+        if (backlightMax <= 0) {
+            settingsStatus->setText("Backlight interface not found; brightness not applied.");
+            return;
+        }
+        const int raw = qRound(percent * backlightMax / 100.0);
+        QFile file(BACKLIGHT_BRIGHTNESS);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            settingsStatus->setText("Cannot open backlight; value not saved.");
+            brightnessSlider->setValue(app.settings.brightness);
+            return;
+        }
+        if (file.write(QByteArray::number(raw) + "\n") <= 0) {
+            settingsStatus->setText("Backlight write failed; value not saved.");
+            brightnessSlider->setValue(app.settings.brightness);
+            return;
+        }
+        file.close();
+        app.settings.brightness = percent;
+        if (settings_save(&app.settings, SETTINGS) != 0) {
+            settingsStatus->setText("Brightness applied, but settings save failed.");
+        } else {
+            settingsStatus->setText("Brightness applied and saved.");
+        }
+    };
+
+    QObject::connect(brightnessSlider, &QSlider::valueChanged, [&](int value) {
+        brightnessValue->setText(QString::number(value) + "%");
+    });
+    QObject::connect(brightnessSlider, &QSlider::sliderReleased, [&]() {
+        apply_brightness(brightnessSlider->value());
+    });
+
+    /* 把配置里的亮度真正应用到背光，避免页面显示 70% 而硬件仍是 100%。 */
+    if (backlightMax > 0)
+        apply_brightness(app.settings.brightness);
+
+    auto set_units = [&](int units) {
+        app.settings.units_speed = units;
+        kmhButton->setChecked(units == 1);
+        mphButton->setChecked(units == 0);
+        speedUnit->setText(units == 1 ? "km/h" : "mph");
+        if (settings_save(&app.settings, SETTINGS) != 0)
+            settingsStatus->setText("Units applied, but settings save failed.");
+        else
+            settingsStatus->setText("Speed units saved.");
+    };
+    QObject::connect(kmhButton, &QPushButton::clicked, [&]() { set_units(1); });
+    QObject::connect(mphButton, &QPushButton::clicked, [&]() { set_units(0); });
 
     pages->addWidget(dashboardPage);
     pages->addWidget(mediaPage);
@@ -1431,9 +1583,11 @@ int main(int argc, char *argv[])
         }
 
         const double speed = app.vehicle_data.speed_kmh;
+        const double shownSpeed = (app.settings.units_speed == 0)
+            ? speed * 0.621371 : speed;
 
-        speedValue->setText(QString::number(speed, 'f', 0));
-        gauge->setValue(speed);
+        speedValue->setText(QString::number(shownSpeed, 'f', 0));
+        gauge->setValue(shownSpeed);
 
         rpmValue->setText(QString::number(app.vehicle_data.rpm));
         rpmMeta->setText(
@@ -1825,8 +1979,11 @@ int main(int argc, char *argv[])
         volumeChip->setText(text);
         miniVolumeBar->setValue(volumesApplied ? volume : 0);
         volumePanelValue->setText(volumesApplied ? QString("%1%").arg(volume) : "ERR");
+        settingsVolumeValue->setText(volumesApplied ? QString("%1%").arg(volume) : "ERR");
         if (!volumeSlider->isSliderDown())
             volumeSlider->setValue(volumesApplied ? volume : 0);
+        if (!settingsVolume->isSliderDown())
+            settingsVolume->setValue(volumesApplied ? volume : 0);
     };
     sync_volume_ui();
 
@@ -1873,6 +2030,12 @@ int main(int argc, char *argv[])
     QObject::connect(volumePlus, &QPushButton::clicked, [&]() { change_volume(5); });
     QObject::connect(volumeSlider, &QSlider::sliderReleased, [&]() {
         apply_volume(volumeSlider->value());
+    });
+    QObject::connect(settingsVolume, &QSlider::valueChanged, [&](int value) {
+        settingsVolumeValue->setText(QString::number(value) + "%");
+    });
+    QObject::connect(settingsVolume, &QSlider::sliderReleased, [&]() {
+        apply_volume(settingsVolume->value());
     });
 
     QObject::connect(dashVolPlus, &QPushButton::clicked, [&]() { change_volume(5); });
@@ -2169,6 +2332,26 @@ int main(int argc, char *argv[])
         "  border-radius: 3px;"
         "}"
         "QSlider#volumeSlider::handle:horizontal {"
+        "  width: 22px;"
+        "  margin: -8px 0;"
+        "  border-radius: 11px;"
+        "  background: #eef6fc;"
+        "}"
+        "QLabel#sectionTitle {"
+        "  font-size: 17px;"
+        "  font-weight: 600;"
+        "  color: #eef6fc;"
+        "}"
+        "QSlider#settingsSlider::groove:horizontal {"
+        "  height: 6px;"
+        "  background: #223447;"
+        "  border-radius: 3px;"
+        "}"
+        "QSlider#settingsSlider::sub-page:horizontal {"
+        "  background: #3ea6ff;"
+        "  border-radius: 3px;"
+        "}"
+        "QSlider#settingsSlider::handle:horizontal {"
         "  width: 22px;"
         "  margin: -8px 0;"
         "  border-radius: 11px;"
