@@ -1629,7 +1629,7 @@ int main(int argc, char *argv[])
                 fsProgress->setEnabled(true);
             } else if (state == QMediaPlayer::PausedState) {
                 update_video_icons(false);
-                fsProgress->setEnabled(false);
+                fsProgress->setEnabled(true);
             } else {
                 update_video_icons(false);
                 fsProgress->setEnabled(false);
@@ -1645,7 +1645,7 @@ int main(int argc, char *argv[])
         } else if (state == QMediaPlayer::PausedState) {
             global_audio_state = AudioPaused;
             set_play_icon(false);
-            audioProgress->setEnabled(false);
+            audioProgress->setEnabled(true);
             set_audio_status("Paused");
         } else if (state == QMediaPlayer::StoppedState) {
             if (global_audio_state != AudioError) {
