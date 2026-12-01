@@ -8,7 +8,7 @@ set(CMAKE_CXX_STANDARD 11)           # 指定 C++11 编译标准
 set(CMAKE_CXX_STANDARD_REQUIRED ON)  # 必须使用指定编译标准
 
 find_package(Threads REQUIRED)       # 查找线程库
-find_package(Qt5 COMPONENTS Widgets Multimedia MultimediaWidgets REQUIRED)  # 查找 Qt5 相关组件库
+find_package(Qt5 COMPONENTS Widgets Multimedia REQUIRED)  # 查找 Qt5 相关组件库
 find_package(ALSA REQUIRED)          # 查找 ALSA 库
 
 # 将源码文件制作为静态库
@@ -22,7 +22,6 @@ add_library(vehicle_core STATIC
     src/services/nmea.c
     src/services/gps_queue.c
     src/services/audio_mixer.c
-    src/services/audio_policy.c
 )
 
 # 指定 include 头文件查找目录 src, PUBLIC 表示让任何链接了该库的目标自动获得
@@ -53,15 +52,4 @@ target_link_libraries(vehicle_ui PRIVATE
     vehicle_core
     Qt5::Widgets
     Qt5::Multimedia
-    Qt5::MultimediaWidgets
-)
-
-add_executable(probe_video
-    src/ui/video_probe.cpp
-)
-target_link_libraries(probe_video PRIVATE
-    vehicle_core
-    Qt5::Widgets
-    Qt5::Multimedia
-    Qt5::MultimediaWidgets
 )

@@ -1,5 +1,5 @@
 # 这些目标只在显式启用的 Linux 主机回归中构建，不连接板端设备。
-foreach(name nmea audio_policy settings gps_service)
+foreach(name nmea settings gps_service)
     add_executable(test_${name} test_${name}.c)
     target_link_libraries(test_${name} PRIVATE vehicle_core)
     target_compile_options(test_${name} PRIVATE -Wall -Wextra -Wformat=2)

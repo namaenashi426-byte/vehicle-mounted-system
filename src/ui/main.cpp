@@ -61,7 +61,6 @@
 extern "C" {
     #include <app/app.h>
     #include <services/audio_mixer.h>
-    #include <services/audio_policy.h>
 }
 
 #define DEBUG    LOG_LEVEL_DEBUG
@@ -99,6 +98,13 @@ typedef enum {
     AudioPaused,
     AudioError,
 } AudioState;
+
+/* UI 播放循环策略；不再依赖旧的 aplay 结束策略模块。 */
+typedef enum {
+    AUDIO_REPEAT_ALL,
+    AUDIO_REPEAT_ONE,
+    AUDIO_REPEAT_OFF,
+} AudioRepeatMode;
 
 static AudioState global_audio_state = AudioIdle;
 
