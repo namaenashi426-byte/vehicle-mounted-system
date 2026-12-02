@@ -321,9 +321,8 @@ public:
 };
 
 /*
- * tslib 单点插件会把多指压成一个鼠标指针；Qt 的 QTouchEvent 路径不可靠，
- * 因此这里旁路读取 evdev 的 MT slot 数，由画布在事件入口查询。
- * 只用于抑制整段多指序列，不消费 Qt 输入。
+ * 当前 Qt tslib 插件提供单点鼠标输入，多指检测由本类直接读取 evdev 完成。
+ * 本轮出现过多指就保持锁存，供画布拦截该序列的后续鼠标事件。
  */
 class TouchContactMonitor : public QObject
 {
@@ -465,7 +464,7 @@ private:
  * - 双击自行按两次 release 的时间/落点判断，不依赖 Qt 合成事件；
  * - 左右滑动优先，80px 阈值，拖动中显示 SEEK 预览，松手才 seek；
  * - 上下滑动 40px，左半屏亮度、右半屏音量，mouseMove 连续生效；
- * - 不使用时长/move 数门槛；多指由 TouchContactMonitor 的原始触点数负责。
+ * - GPT 临时测试：保留触点监视，关闭多指拦截，不使用时长/move 数门槛。
  */
 class ClickableVideoCanvas : public VideoCanvas
 {
@@ -488,6 +487,7 @@ public:
 protected:
     void mousePressEvent(QMouseEvent* event) override
     {
+        qInfo("[TouchTest] PRESS x=%d y=%d", event->pos().x(), event->pos().y());
         if (syncTouch) syncTouch();
         if (multiTouchActive && multiTouchActive()) {
             event->accept();
@@ -534,6 +534,8 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent* event) override
     {
+        qInfo("[TouchTest] RELEASE x=%d y=%d pressed=%d horizontal=%d",
+              event->pos().x(), event->pos().y(), int(m_pressed), int(m_horizontalMoved));
         const bool wasPressed = m_pressed;
         m_pressed = false;
         if (syncTouch) syncTouch();
@@ -1588,8 +1590,11 @@ int main(int argc, char *argv[])
     fullscreenLayout->setSpacing(0);
 
     ClickableVideoCanvas* fullscreenVideo = new ClickableVideoCanvas(fullscreenWindow);
-    fullscreenVideo->multiTouchActive = [&touchMonitor]() {
-        return touchMonitor.isMultiTouch();
+    /* GPT 临时对照测试：保留原始输入同步，只关闭多指拦截。
+     * 观察移动阶段的预览与松手后的跳转；测试完成后恢复 master。 */
+    qInfo("[TouchTest] multi-touch filter DISABLED; move=preview, release=seek");
+    fullscreenVideo->multiTouchActive = []() {
+        return false;
     };
     fullscreenVideo->syncTouch = [&touchMonitor]() {
         touchMonitor.sync();
@@ -2172,6 +2177,11 @@ int main(int argc, char *argv[])
     mediaPlayer->setVideoOutput(videoSurface);
     mediaPlayer->setVolume(50);
     bool mediaIsVideo = false;
+    /* 只记录播放器的实际进度，便于与预览文字、跳转请求分别对照。 */
+    QObject::connect(mediaPlayer, &QMediaPlayer::positionChanged, &window, [&](qint64 pos) {
+        if (mediaIsVideo)
+            qInfo("[TouchTest] POSITION ms=%lld", static_cast<long long>(pos));
+    });
     bool videoSeeking = false;
     qint64 videoSeekTarget = -1;
     bool videoSeekWasPlaying = false;
@@ -2607,6 +2617,9 @@ int main(int argc, char *argv[])
         const qint64 delta = duration * dx / fullscreenVideo->width() / 2;
         const qint64 target = qBound<qint64>(
             0, mediaPlayer->position() + delta, duration);
+        qInfo("[TouchTest] SEEK from_ms=%lld target_ms=%lld dx=%d",
+              static_cast<long long>(mediaPlayer->position()),
+              static_cast<long long>(target), dx);
         start_video_seek(target);
         hide_fs_controls();
     };
@@ -2633,6 +2646,8 @@ int main(int argc, char *argv[])
         fsAdjustTimer->start(1200);
     };
     fullscreenVideo->onHorizontalPreview = [&](int dx) {
+        qInfo("[TouchTest] PREVIEW dx=%d current_ms=%lld",
+              dx, static_cast<long long>(mediaPlayer->position()));
         show_seek_preview(dx);
     };
     fullscreenVideo->onSeekCancel = [&]() {
@@ -2640,6 +2655,7 @@ int main(int argc, char *argv[])
         fsAdjustTimer->stop();
     };
     fullscreenVideo->onSwipe = [&](int dx) {
+        qInfo("[TouchTest] SUBMIT dx=%d", dx);
         show_seek_preview(dx);
         seek_video_relative(dx);
     };
