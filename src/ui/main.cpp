@@ -55,7 +55,6 @@
 #include <QMutex>
 #include <QFont>
 #include <QMouseEvent>
-#include <QTouchEvent>
 #include <QElapsedTimer>
 #include <QSocketNotifier>
 #include <atomic>
@@ -322,8 +321,9 @@ public:
 };
 
 /*
- * tslib 单点插件会把多指压成鼠标事件；QTouchEvent 不一定送到画布。
- * 这里旁路读取 evdev 的 MT slot 数，仅用于抑制两指/多指手势，不消费 Qt 输入。
+ * tslib 单点插件会把多指压成一个鼠标指针；Qt 的 QTouchEvent 路径不可靠，
+ * 因此这里旁路读取 evdev 的 MT slot 数，由画布在事件入口查询。
+ * 只用于抑制整段多指序列，不消费 Qt 输入。
  */
 class TouchContactMonitor : public QObject
 {
@@ -472,7 +472,6 @@ class ClickableVideoCanvas : public VideoCanvas
 public:
     explicit ClickableVideoCanvas(QWidget* parent = nullptr) : VideoCanvas(parent)
     {
-        setAttribute(Qt::WA_AcceptTouchEvents, true);
     }
     std::function<void()> onClick;
     std::function<void()> onDoubleClick;
@@ -487,37 +486,10 @@ public:
     std::function<void()> syncTouch;
 
 protected:
-    bool event(QEvent* event) override
-    {
-        /* 多指触摸不参与单击/滑动判断；Qt 仍可能合成鼠标事件。 */
-        if (event->type() == QEvent::TouchBegin ||
-            event->type() == QEvent::TouchUpdate) {
-            QTouchEvent* touch = static_cast<QTouchEvent*>(event);
-            if (touch->touchPoints().size() > 1) {
-                m_multiTouch = true;
-                m_hasLastTap = false;
-                m_pressed = false;
-                event->accept();
-                return true;
-            }
-            if (m_multiTouch) {
-                event->accept();
-                return true;
-            }
-        } else if (event->type() == QEvent::TouchEnd) {
-            if (m_multiTouch) {
-                m_multiTouch = false;
-                event->accept();
-                return true;
-            }
-        }
-        return QWidget::event(event);
-    }
-
     void mousePressEvent(QMouseEvent* event) override
     {
         if (syncTouch) syncTouch();
-        if (m_multiTouch || (multiTouchActive && multiTouchActive())) {
+        if (multiTouchActive && multiTouchActive()) {
             event->accept();
             return;
         }
@@ -532,7 +504,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override
     {
         if (syncTouch) syncTouch();
-        if (m_multiTouch || (multiTouchActive && multiTouchActive())) {
+        if (multiTouchActive && multiTouchActive()) {
             event->accept();
             return;
         }
@@ -565,7 +537,7 @@ protected:
         const bool wasPressed = m_pressed;
         m_pressed = false;
         if (syncTouch) syncTouch();
-        if (!wasPressed || m_multiTouch ||
+        if (!wasPressed ||
             (multiTouchActive && multiTouchActive())) {
             if (onSeekCancel) onSeekCancel();
             event->accept();
@@ -641,7 +613,6 @@ private:
     QPoint m_pressPos;
     QPoint m_lastTapPos;
     bool m_pressed = false;
-    bool m_multiTouch = false;
     bool m_verticalMoved = false;
     bool m_horizontalMoved = false;
     int m_verticalReportedDy = 0;
