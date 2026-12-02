@@ -458,8 +458,7 @@ private:
  * - 双击自行按两次 release 的时间/落点判断，不依赖 Qt 合成事件；
  * - 左右滑动优先，80px 阈值，拖动中显示 SEEK 预览，松手才 seek；
  * - 上下滑动 40px，左半屏亮度、右半屏音量，mouseMove 连续生效；
- * - 短于 100ms 的“拖动”按异常抖动丢弃；不再用 move 事件数量判断。
- *   多指由 TouchContactMonitor 的原始触点数负责。
+ * - 不使用时长/move 数门槛；多指由 TouchContactMonitor 的原始触点数负责。
  */
 class ClickableVideoCanvas : public VideoCanvas
 {
@@ -517,7 +516,6 @@ protected:
         m_verticalMoved = false;
         m_horizontalMoved = false;
         m_verticalReportedDy = 0;
-        m_pressTimer.start();
         m_pressPos = event->pos();
         QWidget::mousePressEvent(event);
     }
@@ -535,8 +533,7 @@ protected:
             if (qAbs(delta.x()) >= 80) {
                 m_horizontalMoved = true;
                 m_verticalMoved = false;
-                /* 短于 100ms 的快速伪拖动不显示预览，避免“指示条变了却没 seek”。 */
-                if (m_pressTimer.elapsed() >= 100 && onHorizontalPreview)
+                if (onHorizontalPreview)
                     onHorizontalPreview(delta.x());
                 return;
             }
@@ -565,14 +562,6 @@ protected:
         }
         const int dx = event->pos().x() - m_pressPos.x();
         const int dy = event->pos().y() - m_pressPos.y();
-
-        /* 只保留最短时间门槛；多点触摸由 TouchContactMonitor 负责。 */
-        if ((qAbs(dx) >= 40 || qAbs(dy) >= 40) &&
-            m_pressTimer.elapsed() < 100) {
-            m_hasLastTap = false;
-            if (onSeekCancel) onSeekCancel();
-            return;
-        }
 
         if (m_horizontalMoved) {
             if (onSwipe) onSwipe(dx);
@@ -648,7 +637,6 @@ private:
     bool m_hasLastTap = false;
     int m_tapGeneration = 0;
     QElapsedTimer m_lastTapTimer;
-    QElapsedTimer m_pressTimer;
 };
 
 /* QSlider 默认点击沟槽只做 pageStep；这里点击任意位置直接跳到对应值。 */
