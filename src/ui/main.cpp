@@ -59,7 +59,6 @@
 #include <QElapsedTimer>
 #include <QSocketNotifier>
 #include <atomic>
-#include <chrono>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <unistd.h>
@@ -345,10 +344,15 @@ public:
 
     bool isMultiTouch() const
     {
-        const auto now = std::chrono::steady_clock::now().time_since_epoch();
-        const long long nowMs =
-            std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-        return m_multi.load() || (nowMs - m_lastMultiMs.load() < 300);
+        return m_multi.load() || m_multiEpisode;
+    }
+
+    /* 处理 Qt 鼠标事件前，把 evdev 中尚未被 notifier 取走的原始事件同步读完，
+     * 避免 Qt release 先到、monitor 还没看到第二指按下的竞争。 */
+    void sync()
+    {
+        if (m_fd >= 0)
+            drain();
     }
 
 private:
@@ -375,16 +379,18 @@ private:
                     memset(m_active, 0, sizeof(m_active));
                     m_contacts = 0;
                 } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
-                    const bool multi = m_contacts > 1;
-                    m_multi.store(multi);
-                    if (multi) {
-                        const auto now = std::chrono::steady_clock::now().time_since_epoch();
-                        m_lastMultiMs.store(
-                            std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+                    if (m_contacts == 1 && m_previousContacts == 0) {
+                        /* 新的单指序列开始：清掉上一轮多指锁存。 */
+                        m_multiEpisode = false;
                     }
+                    if (m_contacts > 1)
+                        m_multiEpisode = true;
+                    m_multi.store(m_contacts > 1);
+                    m_previousContacts = m_contacts;
                 } else if (ev.type == EV_SYN && ev.code == SYN_DROPPED) {
                     memset(m_active, 0, sizeof(m_active));
                     m_contacts = 0;
+                    m_previousContacts = 0;
                     m_multi.store(false);
                 }
             }
@@ -397,7 +403,8 @@ private:
     int m_contacts = 0;
     bool m_active[16] = {};
     std::atomic<bool> m_multi{false};
-    std::atomic<long long> m_lastMultiMs{0};
+    bool m_multiEpisode = false;
+    int m_previousContacts = 0;
 };
 
 class VideoCanvas : public QWidget
@@ -458,8 +465,7 @@ private:
  * - 双击自行按两次 release 的时间/落点判断，不依赖 Qt 合成事件；
  * - 左右滑动优先，80px 阈值，拖动中显示 SEEK 预览，松手才 seek；
  * - 上下滑动 40px，左半屏亮度、右半屏音量，mouseMove 连续生效；
- * - 短于 100ms 的“拖动”按异常抖动丢弃；不再用 move 事件数量判断。
- *   多指由 TouchContactMonitor 的原始触点数负责。
+ * - 不使用时长/move 数门槛；多指由 TouchContactMonitor 的原始触点数负责。
  */
 class ClickableVideoCanvas : public VideoCanvas
 {
@@ -478,6 +484,7 @@ public:
     std::function<bool()> controlsVisible;
     std::function<void()> onHideControls;
     std::function<bool()> multiTouchActive;
+    std::function<void()> syncTouch;
 
 protected:
     bool event(QEvent* event) override
@@ -509,6 +516,7 @@ protected:
 
     void mousePressEvent(QMouseEvent* event) override
     {
+        if (syncTouch) syncTouch();
         if (m_multiTouch || (multiTouchActive && multiTouchActive())) {
             event->accept();
             return;
@@ -517,13 +525,13 @@ protected:
         m_verticalMoved = false;
         m_horizontalMoved = false;
         m_verticalReportedDy = 0;
-        m_pressTimer.start();
         m_pressPos = event->pos();
         QWidget::mousePressEvent(event);
     }
 
     void mouseMoveEvent(QMouseEvent* event) override
     {
+        if (syncTouch) syncTouch();
         if (m_multiTouch || (multiTouchActive && multiTouchActive())) {
             event->accept();
             return;
@@ -535,8 +543,7 @@ protected:
             if (qAbs(delta.x()) >= 80) {
                 m_horizontalMoved = true;
                 m_verticalMoved = false;
-                /* 短于 100ms 的快速伪拖动不显示预览，避免“指示条变了却没 seek”。 */
-                if (m_pressTimer.elapsed() >= 100 && onHorizontalPreview)
+                if (onHorizontalPreview)
                     onHorizontalPreview(delta.x());
                 return;
             }
@@ -557,6 +564,7 @@ protected:
     {
         const bool wasPressed = m_pressed;
         m_pressed = false;
+        if (syncTouch) syncTouch();
         if (!wasPressed || m_multiTouch ||
             (multiTouchActive && multiTouchActive())) {
             if (onSeekCancel) onSeekCancel();
@@ -565,14 +573,6 @@ protected:
         }
         const int dx = event->pos().x() - m_pressPos.x();
         const int dy = event->pos().y() - m_pressPos.y();
-
-        /* 只保留最短时间门槛；多点触摸由 TouchContactMonitor 负责。 */
-        if ((qAbs(dx) >= 40 || qAbs(dy) >= 40) &&
-            m_pressTimer.elapsed() < 100) {
-            m_hasLastTap = false;
-            if (onSeekCancel) onSeekCancel();
-            return;
-        }
 
         if (m_horizontalMoved) {
             if (onSwipe) onSwipe(dx);
@@ -648,7 +648,6 @@ private:
     bool m_hasLastTap = false;
     int m_tapGeneration = 0;
     QElapsedTimer m_lastTapTimer;
-    QElapsedTimer m_pressTimer;
 };
 
 /* QSlider 默认点击沟槽只做 pageStep；这里点击任意位置直接跳到对应值。 */
@@ -1620,6 +1619,9 @@ int main(int argc, char *argv[])
     ClickableVideoCanvas* fullscreenVideo = new ClickableVideoCanvas(fullscreenWindow);
     fullscreenVideo->multiTouchActive = [&touchMonitor]() {
         return touchMonitor.isMultiTouch();
+    };
+    fullscreenVideo->syncTouch = [&touchMonitor]() {
+        touchMonitor.sync();
     };
     fullscreenVideo->setObjectName("fullscreenVideo");
     fullscreenVideo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
