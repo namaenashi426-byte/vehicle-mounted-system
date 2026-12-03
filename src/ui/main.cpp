@@ -321,9 +321,8 @@ public:
 };
 
 /*
- * tslib 单点插件会把多指压成一个鼠标指针；Qt 的 QTouchEvent 路径不可靠，
- * 因此这里旁路读取 evdev 的 MT slot 数，由画布在事件入口查询。
- * 只用于抑制整段多指序列，不消费 Qt 输入。
+ * 当前 Qt tslib 插件提供单点鼠标输入，多指检测由本类直接读取 evdev 完成。
+ * 本轮出现过多指就保持锁存，供画布拦截该序列的后续鼠标事件。
  */
 class TouchContactMonitor : public QObject
 {
