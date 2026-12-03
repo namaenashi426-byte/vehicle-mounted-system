@@ -321,9 +321,9 @@ public:
 
 /*
  * 当前 Qt tslib 插件提供单点鼠标事件，本类独立读取 evdev，补充原始触点数。
- * 一轮操作只要出现过多指，就持续拦截其后续鼠标事件；2→1→0 都不解除，
- * 等下一次 0→1 的新单指按下才恢复，防止把首次抬指误当成单指滑动结束。
- * notifier 回调、sync() 和画布判断均在 UI 线程执行，共享这一份序列状态。
+ * GPT 对照测试：只报告当前完整帧是否多指，不保留整轮锁存或冷却时间。
+ * 画布仅在移动阶段据此拦截多指位置变化；按下、释放仍走已有鼠标处理。
+ * notifier 回调、sync() 和画布判断均在 UI 线程执行，共享这一份触点状态。
  */
 class TouchContactMonitor : public QObject
 {
@@ -343,10 +343,10 @@ public:
         return true;
     }
 
-    /* 查询是否应忽略本轮手势；返回 true 时，屏幕上也可能只剩一指或已无触点。 */
-    bool shouldIgnoreGesture() const
+    /* 只查询最新完整帧：两指变为一指后立即返回 false。 */
+    bool hasMultipleContacts() const
     {
-        return m_multiEpisode;
+        return m_multipleContacts;
     }
 
     /* Qt 鼠标输入与本监视器分别处理各自的队列；画布判断前补读已到达的原始事件，
@@ -380,23 +380,17 @@ private:
                     }
                 } else if (ev.type == EV_KEY && ev.code == BTN_TOUCH &&
                            ev.value == 0) {
-                    /* 驱动报告全部抬起时清空触点，但保留本轮多指标记。 */
+                    /* 驱动报告全部抬起时清空各槽位，帧结束后再更新查询结果。 */
                     memset(m_active, 0, sizeof(m_active));
                     m_contacts = 0;
                 } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
-                    /* 一帧结束后更新序列状态，避免按帧内尚未完整的触点数作判断。 */
-                    if (m_contacts == 1 && m_previousContacts == 0) {
-                        /* 新单指操作开始，上一轮尾随的释放事件此前仍受拦截。 */
-                        m_multiEpisode = false;
-                    }
-                    if (m_contacts > 1)
-                        m_multiEpisode = true;
-                    m_previousContacts = m_contacts;
+                    /* 只在帧结束时更新即时多指状态，不记忆此前是否出现过多指。 */
+                    m_multipleContacts = m_contacts > 1;
                 } else if (ev.type == EV_SYN && ev.code == SYN_DROPPED) {
-                    /* 输入丢帧后丢弃本地触点计数，已有的多指标记继续保留。 */
+                    /* 输入丢帧后丢弃本地触点计数和即时状态。 */
                     memset(m_active, 0, sizeof(m_active));
                     m_contacts = 0;
-                    m_previousContacts = 0;
+                    m_multipleContacts = false;
                 }
             }
         }
@@ -407,8 +401,7 @@ private:
     int m_slot = 0;                 // 当前正在更新的触点槽位
     int m_contacts = 0;             // 按各槽位活动状态累计的触点数
     bool m_active[16] = {};         // 跨事件帧保存每个槽位是否仍有触点
-    bool m_multiEpisode = false;    // 本轮曾出现多指；仅下一次 0→1 新按下时清除
-    int m_previousContacts = 0;     // 上一完整帧的触点数，用于识别新的按下
+    bool m_multipleContacts = false; // 最新完整帧是否存在两个以上触点
 };
 
 class VideoCanvas : public QWidget
@@ -469,7 +462,8 @@ private:
  * - 双击自行按两次 release 的时间/落点判断，不依赖 Qt 合成事件；
  * - 左右滑动优先，80px 阈值，拖动中显示 SEEK 预览，松手才 seek；
  * - 上下滑动 40px，左半屏亮度、右半屏音量，mouseMove 连续生效；
- * - 原始触点监视器发现多指后，优先拦截该轮剩余事件，下一轮单指才恢复。
+ * - GPT 对照测试：仅移动阶段拦截当前多指输入；释放不按位移补认横滑。
+ * - 未识别横滑的释放仍沿用纵向/点击判断，已识别横滑不因后来加入第二指作废。
  */
 class ClickableVideoCanvas : public VideoCanvas
 {
@@ -486,17 +480,15 @@ public:
     std::function<void()> onSeekCancel;
     std::function<bool()> controlsVisible;
     std::function<void()> onHideControls;
-    std::function<bool()> shouldIgnoreGesture; // 查询整轮拦截标记，不只判断此刻是否多指
-    std::function<void()> syncTouch;           // 判断前更新原始触点状态
+    std::function<bool()> multiTouchActive; // 仅供移动阶段查询当前是否多指
+    std::function<void()> syncTouch;         // 更新原始触点状态
 
 protected:
     void mousePressEvent(QMouseEvent* event) override
     {
         if (syncTouch) syncTouch();
-        if (shouldIgnoreGesture && shouldIgnoreGesture()) {
-            event->accept();
-            return;
-        }
+        /* 按下统一记录起点，允许用户用多指产生已有的点击/双击操作。 */
+        qInfo("[MoveSeekTest] PRESS x=%d y=%d", event->pos().x(), event->pos().y());
         m_pressed = true;
         m_verticalMoved = false;
         m_horizontalMoved = false;
@@ -508,7 +500,9 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override
     {
         if (syncTouch) syncTouch();
-        if (shouldIgnoreGesture && shouldIgnoreGesture()) {
+        if (multiTouchActive && multiTouchActive()) {
+            qInfo("[MoveSeekTest] BLOCK_MOVE x=%d y=%d horizontal=%d",
+                  event->pos().x(), event->pos().y(), int(m_horizontalMoved));
             event->accept();
             return;
         }
@@ -539,12 +533,14 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent* event) override
     {
-        /* 即使这次释放被拦截，也要结束此前保存的按下状态。 */
+        /* 松手结束按下；不因后来加入第二指而取消已经识别的横滑。 */
         const bool wasPressed = m_pressed;
         m_pressed = false;
         if (syncTouch) syncTouch();
-        if (!wasPressed ||
-            (shouldIgnoreGesture && shouldIgnoreGesture())) {
+        qInfo("[MoveSeekTest] RELEASE x=%d y=%d pressed=%d horizontal=%d multi=%d",
+              event->pos().x(), event->pos().y(), int(wasPressed), int(m_horizontalMoved),
+              int(multiTouchActive && multiTouchActive()));
+        if (!wasPressed) {
             if (onSeekCancel) onSeekCancel();
             event->accept();
             return;
@@ -561,12 +557,7 @@ protected:
             if (onVerticalEnd) onVerticalEnd(event->pos().x());
             return;
         }
-        /* 释放事件会独立按起终点判断位移；多指须在上方先拦截。 */
-        if (qAbs(dx) >= 80) {
-            m_hasLastTap = false;
-            if (onSwipe) onSwipe(dx);
-            return;
-        }
+        /* 未在移动阶段认定横滑，就不在释放时补认；本次只调整横向 seek 策略。 */
         if (qAbs(dy) >= 40) {
             m_hasLastTap = false;
             if (onVerticalMove) onVerticalMove(event->pos().x(), dy);
@@ -581,6 +572,7 @@ protected:
             m_lastTapTimer.elapsed() <= doubleClickMs &&
             (event->pos() - m_lastTapPos).manhattanLength() <= 40;
         if (secondTap) {
+            qInfo("[MoveSeekTest] DOUBLE_TAP");
             m_hasLastTap = false;
             ++m_tapGeneration;
             if (onDoubleClick) onDoubleClick();
@@ -593,6 +585,7 @@ protected:
 
         /* 控制条已显示时，单击立即收起，不再等双击窗口。 */
         if (controlsVisible && controlsVisible()) {
+            qInfo("[MoveSeekTest] TAP_HIDE_CONTROLS");
             ++m_tapGeneration;
             if (onHideControls) onHideControls();
             return;
@@ -600,8 +593,10 @@ protected:
 
         const int generation = ++m_tapGeneration;
         QTimer::singleShot(doubleClickMs + 20, this, [this, generation]() {
-            if (generation == m_tapGeneration && onClick)
+            if (generation == m_tapGeneration && onClick) {
+                qInfo("[MoveSeekTest] TAP_SHOW_CONTROLS");
                 onClick();
+            }
         });
     }
 
@@ -1592,8 +1587,9 @@ int main(int argc, char *argv[])
     fullscreenLayout->setSpacing(0);
 
     ClickableVideoCanvas* fullscreenVideo = new ClickableVideoCanvas(fullscreenWindow);
-    fullscreenVideo->shouldIgnoreGesture = [&touchMonitor]() {
-        return touchMonitor.shouldIgnoreGesture();
+    qInfo("[MoveSeekTest] mode=instant-multi-filter seek=move-recognized-only");
+    fullscreenVideo->multiTouchActive = [&touchMonitor]() {
+        return touchMonitor.hasMultipleContacts();
     };
     fullscreenVideo->syncTouch = [&touchMonitor]() {
         touchMonitor.sync();
@@ -2611,6 +2607,9 @@ int main(int argc, char *argv[])
         const qint64 delta = duration * dx / fullscreenVideo->width() / 2;
         const qint64 target = qBound<qint64>(
             0, mediaPlayer->position() + delta, duration);
+        qInfo("[MoveSeekTest] SEEK from_ms=%lld target_ms=%lld dx=%d",
+              static_cast<long long>(mediaPlayer->position()),
+              static_cast<long long>(target), dx);
         start_video_seek(target);
         hide_fs_controls();
     };
@@ -2638,6 +2637,7 @@ int main(int argc, char *argv[])
         fsAdjustTimer->start(1200);
     };
     fullscreenVideo->onHorizontalPreview = [&](int dx) {
+        qInfo("[MoveSeekTest] PREVIEW dx=%d", dx);
         show_seek_preview(dx);
     };
     fullscreenVideo->onSeekCancel = [&]() {
