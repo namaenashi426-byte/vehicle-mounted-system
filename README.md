@@ -2,6 +2,19 @@
 
 基于 i.MX6ULL 的车载信息终端原型。项目包含 C 应用核心、GPS/NMEA 服务、ALSA 音频控制、Qt Widgets 界面和主机回归测试。
 
+## 触摸测试分支
+
+日常开发使用 `master`。下面两个分支保留实验代码，便于回顾用途与结果；表中的提交号是代码版本。
+
+| 分支 | 用途 | 已有结果 |
+| --- | --- | --- |
+| [codex/test-touch-without-multi-ignore](https://github.com/namaenashi426-byte/vehicle-mounted-system/tree/codex/test-touch-without-multi-ignore)（`5ce367d`） | 关闭多指拦截，观察移动预览与松手跳转。 | 已确认移动只预览、松手才跳转；持续播放时，松手目标可比最初预览靠后。 |
+| [codex/test-move-only-seek](https://github.com/namaenashi426-byte/vehicle-mounted-system/tree/codex/test-move-only-seek)（`a50830d`） | 即时多指过滤，横向跳转只由移动阶段识别，释放不再补认。 | 未通过：快速双指点击仍误跳进度、误调音量/亮度，已回退。 |
+
+第二个实验还放行了按下、释放阶段的多指输入，并保留纵向释放补认，因此不是原历史版只删除一个判断的严格对照。各分支 README 顶部有对应说明。
+
+以上由 GPT 根据源码与用户实测整理，更新于2026-12-03。
+
 ## 目标平台
 
 - 开发板：100ask i.MX6ULL，7 寸 1024×600 屏幕，GT911 触摸，WM8960 音频
