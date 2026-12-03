@@ -57,7 +57,6 @@
 #include <QMouseEvent>
 #include <QElapsedTimer>
 #include <QSocketNotifier>
-#include <atomic>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <unistd.h>
@@ -321,8 +320,10 @@ public:
 };
 
 /*
- * 当前 Qt tslib 插件提供单点鼠标输入，多指检测由本类直接读取 evdev 完成。
- * 本轮出现过多指就保持锁存，供画布拦截该序列的后续鼠标事件。
+ * 当前 Qt tslib 插件提供单点鼠标事件，本类独立读取 evdev，补充原始触点数。
+ * 一轮操作只要出现过多指，就持续拦截其后续鼠标事件；2→1→0 都不解除，
+ * 等下一次 0→1 的新单指按下才恢复，防止把首次抬指误当成单指滑动结束。
+ * notifier 回调、sync() 和画布判断均在 UI 线程执行，共享这一份序列状态。
  */
 class TouchContactMonitor : public QObject
 {
@@ -331,6 +332,7 @@ public:
 
     bool start(const char* device)
     {
+        /* 使用自己的设备描述符和事件队列，不取走 Qt 输入路径中的事件。 */
         m_fd = ::open(device, O_RDONLY | O_NONBLOCK);
         if (m_fd < 0)
             return false;
@@ -341,13 +343,14 @@ public:
         return true;
     }
 
-    bool isMultiTouch() const
+    /* 查询是否应忽略本轮手势；返回 true 时，屏幕上也可能只剩一指或已无触点。 */
+    bool shouldIgnoreGesture() const
     {
-        return m_multi.load() || m_multiEpisode;
+        return m_multiEpisode;
     }
 
-    /* 处理 Qt 鼠标事件前，把 evdev 中尚未被 notifier 取走的原始事件同步读完，
-     * 避免 Qt release 先到、monitor 还没看到第二指按下的竞争。 */
+    /* Qt 鼠标输入与本监视器分别处理各自的队列；画布判断前补读已到达的原始事件，
+     * 避免仅因 notifier 尚未回调，就使用旧的触点状态。 */
     void sync()
     {
         if (m_fd >= 0)
@@ -364,9 +367,11 @@ private:
             for (int i = 0; i < count; ++i) {
                 const struct input_event& ev = events[i];
                 if (ev.type == EV_ABS && ev.code == ABS_MT_SLOT) {
+                    /* slot 标明后续事件属于哪个触点，未上报的槽位保留原状态。 */
                     m_slot = qBound(0, ev.value, 15);
                 } else if (ev.type == EV_ABS &&
                            ev.code == ABS_MT_TRACKING_ID) {
+                    /* 非负 ID 表示触点存在，-1 表示释放；只在状态改变时增减计数。 */
                     const bool active = ev.value >= 0;
                     if (m_active[m_slot] != active) {
                         m_active[m_slot] = active;
@@ -375,22 +380,23 @@ private:
                     }
                 } else if (ev.type == EV_KEY && ev.code == BTN_TOUCH &&
                            ev.value == 0) {
+                    /* 驱动报告全部抬起时清空触点，但保留本轮多指标记。 */
                     memset(m_active, 0, sizeof(m_active));
                     m_contacts = 0;
                 } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
+                    /* 一帧结束后更新序列状态，避免按帧内尚未完整的触点数作判断。 */
                     if (m_contacts == 1 && m_previousContacts == 0) {
-                        /* 新的单指序列开始：清掉上一轮多指锁存。 */
+                        /* 新单指操作开始，上一轮尾随的释放事件此前仍受拦截。 */
                         m_multiEpisode = false;
                     }
                     if (m_contacts > 1)
                         m_multiEpisode = true;
-                    m_multi.store(m_contacts > 1);
                     m_previousContacts = m_contacts;
                 } else if (ev.type == EV_SYN && ev.code == SYN_DROPPED) {
+                    /* 输入丢帧后丢弃本地触点计数，已有的多指标记继续保留。 */
                     memset(m_active, 0, sizeof(m_active));
                     m_contacts = 0;
                     m_previousContacts = 0;
-                    m_multi.store(false);
                 }
             }
         }
@@ -398,12 +404,11 @@ private:
 
     int m_fd = -1;
     QSocketNotifier* m_notifier = nullptr;
-    int m_slot = 0;
-    int m_contacts = 0;
-    bool m_active[16] = {};
-    std::atomic<bool> m_multi{false};
-    bool m_multiEpisode = false;
-    int m_previousContacts = 0;
+    int m_slot = 0;                 // 当前正在更新的触点槽位
+    int m_contacts = 0;             // 按各槽位活动状态累计的触点数
+    bool m_active[16] = {};         // 跨事件帧保存每个槽位是否仍有触点
+    bool m_multiEpisode = false;    // 本轮曾出现多指；仅下一次 0→1 新按下时清除
+    int m_previousContacts = 0;     // 上一完整帧的触点数，用于识别新的按下
 };
 
 class VideoCanvas : public QWidget
@@ -464,7 +469,7 @@ private:
  * - 双击自行按两次 release 的时间/落点判断，不依赖 Qt 合成事件；
  * - 左右滑动优先，80px 阈值，拖动中显示 SEEK 预览，松手才 seek；
  * - 上下滑动 40px，左半屏亮度、右半屏音量，mouseMove 连续生效；
- * - 不使用时长/move 数门槛；多指由 TouchContactMonitor 的原始触点数负责。
+ * - 原始触点监视器发现多指后，优先拦截该轮剩余事件，下一轮单指才恢复。
  */
 class ClickableVideoCanvas : public VideoCanvas
 {
@@ -481,14 +486,14 @@ public:
     std::function<void()> onSeekCancel;
     std::function<bool()> controlsVisible;
     std::function<void()> onHideControls;
-    std::function<bool()> multiTouchActive;
-    std::function<void()> syncTouch;
+    std::function<bool()> shouldIgnoreGesture; // 查询整轮拦截标记，不只判断此刻是否多指
+    std::function<void()> syncTouch;           // 判断前更新原始触点状态
 
 protected:
     void mousePressEvent(QMouseEvent* event) override
     {
         if (syncTouch) syncTouch();
-        if (multiTouchActive && multiTouchActive()) {
+        if (shouldIgnoreGesture && shouldIgnoreGesture()) {
             event->accept();
             return;
         }
@@ -503,14 +508,14 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override
     {
         if (syncTouch) syncTouch();
-        if (multiTouchActive && multiTouchActive()) {
+        if (shouldIgnoreGesture && shouldIgnoreGesture()) {
             event->accept();
             return;
         }
         if (m_pressed) {
             const QPoint delta = event->pos() - m_pressPos;
 
-            /* 左右优先，并把阈值放大到 80px；纵向阈值 40px。 */
+            /* 横向位移达到 80px 才显示跳转预览；此处不改变播放进度。 */
             if (qAbs(delta.x()) >= 80) {
                 m_horizontalMoved = true;
                 m_verticalMoved = false;
@@ -518,6 +523,7 @@ protected:
                     onHorizontalPreview(delta.x());
                 return;
             }
+            /* 尚未认定横滑时，纵向达到 40px 才开始连续调整亮度或音量。 */
             if (!m_horizontalMoved && qAbs(delta.y()) >= 40) {
                 const int increment = delta.y() - m_verticalReportedDy;
                 if (increment != 0) {
@@ -533,11 +539,12 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent* event) override
     {
+        /* 即使这次释放被拦截，也要结束此前保存的按下状态。 */
         const bool wasPressed = m_pressed;
         m_pressed = false;
         if (syncTouch) syncTouch();
         if (!wasPressed ||
-            (multiTouchActive && multiTouchActive())) {
+            (shouldIgnoreGesture && shouldIgnoreGesture())) {
             if (onSeekCancel) onSeekCancel();
             event->accept();
             return;
@@ -546,6 +553,7 @@ protected:
         const int dy = event->pos().y() - m_pressPos.y();
 
         if (m_horizontalMoved) {
+            /* 移动阶段已经越过横向门槛，松手提交当前位移对应的跳转。 */
             if (onSwipe) onSwipe(dx);
             return;
         }
@@ -553,6 +561,7 @@ protected:
             if (onVerticalEnd) onVerticalEnd(event->pos().x());
             return;
         }
+        /* 释放事件会独立按起终点判断位移；多指须在上方先拦截。 */
         if (qAbs(dx) >= 80) {
             m_hasLastTap = false;
             if (onSwipe) onSwipe(dx);
@@ -565,11 +574,7 @@ protected:
             return;
         }
 
-        /*
-         * 自己判断双击，不只依赖 Qt 的 mouseDoubleClickEvent。
-         * 触摸屏合成的双击事件并不总是稳定；这里用两次 tap 的时间/距离判定，
-         * 同时把单击延迟到双击窗口之后，避免先弹控制条。
-         */
+        /* 用两次松手的时间和距离识别双击；延迟单击，为第二次点击留出判断窗口。 */
         const int doubleClickMs = qBound(
             300, QApplication::doubleClickInterval() + 80, 650);
         const bool secondTap = m_hasLastTap &&
@@ -613,7 +618,7 @@ private:
     QPoint m_lastTapPos;
     bool m_pressed = false;
     bool m_verticalMoved = false;
-    bool m_horizontalMoved = false;
+    bool m_horizontalMoved = false; // 本轮移动曾达到横向 80px 门槛，松手沿用该手势
     int m_verticalReportedDy = 0;
     bool m_hasLastTap = false;
     int m_tapGeneration = 0;
@@ -1587,8 +1592,8 @@ int main(int argc, char *argv[])
     fullscreenLayout->setSpacing(0);
 
     ClickableVideoCanvas* fullscreenVideo = new ClickableVideoCanvas(fullscreenWindow);
-    fullscreenVideo->multiTouchActive = [&touchMonitor]() {
-        return touchMonitor.isMultiTouch();
+    fullscreenVideo->shouldIgnoreGesture = [&touchMonitor]() {
+        return touchMonitor.shouldIgnoreGesture();
     };
     fullscreenVideo->syncTouch = [&touchMonitor]() {
         touchMonitor.sync();
@@ -2615,6 +2620,7 @@ int main(int argc, char *argv[])
         play_or_pause_video();
         hide_fs_controls();
     };
+    /* 横滑条件已由画布检查；每次预览都以调用时的播放进度计算目标。 */
     auto show_seek_preview = [&](int dx) {
         if (!mediaIsVideo) return;
         const qint64 duration = mediaPlayer->duration();
@@ -2639,6 +2645,7 @@ int main(int argc, char *argv[])
         fsAdjustTimer->stop();
     };
     fullscreenVideo->onSwipe = [&](int dx) {
+        /* 松手时播放可能已推进：重新提示本次目标，然后提交一次实际跳转。 */
         show_seek_preview(dx);
         seek_video_relative(dx);
     };
