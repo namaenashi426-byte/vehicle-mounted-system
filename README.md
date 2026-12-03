@@ -4,16 +4,14 @@
 
 ## 触摸测试分支
 
-日常开发使用 `master`。下面两个分支保留实验代码，便于回顾用途与结果；表中的提交号是代码版本。
+正常使用和继续开发选 `master`。下面两个版本保留了当时的测试代码，点击名称即可查看。
 
-| 分支 | 用途 | 已有结果 |
+| 测试版 | 当时想验证什么 | 实际结果 |
 | --- | --- | --- |
-| [codex/test-touch-without-multi-ignore](https://github.com/namaenashi426-byte/vehicle-mounted-system/tree/codex/test-touch-without-multi-ignore)（`5ce367d`） | 关闭多指拦截，观察移动预览与松手跳转。 | 已确认移动只预览、松手才跳转；持续播放时，松手目标可比最初预览靠后。 |
-| [codex/test-move-only-seek](https://github.com/namaenashi426-byte/vehicle-mounted-system/tree/codex/test-move-only-seek)（`a50830d`） | 即时多指过滤，横向跳转只由移动阶段识别，释放不再补认。 | 未通过：快速双指点击仍误跳进度、误调音量/亮度，已回退。 |
+| [关闭多指忽略](https://github.com/namaenashi426-byte/vehicle-mounted-system/tree/codex/test-touch-without-multi-ignore) | 两指先后按下、再松开，会不会让视频跳转两次？ | 测试中只跳一次：第二指按下时只显示目标时间，松手后才真正跳转。 |
+| [松手不再判断横滑](https://github.com/namaenashi426-byte/vehicle-mounted-system/tree/codex/test-move-only-seek) | 去掉松手时重新判断横滑的代码，能否避免双指误快进或回退？ | 失败：快速双指点击仍会误快进或回退，还会误调音量和亮度。 |
 
-第二个实验还放行了按下、释放阶段的多指输入，并保留纵向释放补认，因此不是原历史版只删除一个判断的严格对照。各分支 README 顶部有对应说明。
-
-以上由 GPT 根据源码与用户实测整理，更新于2026-12-03。
+第二个版本还改了按下和松手时的多指处理，并保留了松手时判断上下滑动的代码。各版本具体改动写在对应分支的 README 顶部。
 
 ## 目标平台
 
