@@ -309,6 +309,14 @@ int net_client_start(NetClient* client)
     return 0;
 }
 
+int net_client_reconnect(NetClient* client)
+{
+    if (!client)
+        return -1;
+    net_client_stop(client);
+    return net_client_start(client);
+}
+
 void net_client_stop(NetClient* client)
 {
     if (!client)

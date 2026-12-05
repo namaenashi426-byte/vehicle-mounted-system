@@ -2435,6 +2435,15 @@ int main(int argc, char *argv[])
         netChip->setProperty("tone", netFresh ? "ok" : "warn");
         netChip->style()->unpolish(netChip);
         netChip->style()->polish(netChip);
+
+        /* TCP 已连但长时间无应用层消息：主动重建连接，处理半开连接。 */
+        if (netClient && netOnline && !netFresh &&
+            steady_ms() - netUi.lastSeenMs.load() >= 15000) {
+            log_warn("network heartbeat stale; reconnecting", "Net");
+            netUi.lastSeenMs.store(steady_ms());
+            netUi.connected.store(0);
+            net_client_reconnect(netClient);
+        }
         if (app_step(&app) != 0) {
             warningLabel->setText("FAULT");
             readyChip->setText("● FAULT");
