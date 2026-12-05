@@ -62,6 +62,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstring>
@@ -75,6 +76,17 @@ static int volume_raw_percent(int ui_percent)
 {
     const double normalized = qBound(0, ui_percent, 100) / 100.0;
     return qBound(0, qRound(std::sqrt(normalized) * 100.0), 100);
+}
+
+struct NetUiState {
+    std::atomic<int> connected{0};
+    std::atomic<long long> lastSeenMs{0};
+};
+
+static long long steady_ms()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 extern "C" {
@@ -941,7 +953,7 @@ int main(int argc, char *argv[])
     if (!touchMonitor.start("/dev/input/event1"))
         log_warn("touch multi-contact monitor could not open event1", "Touch");
 
-    std::atomic<int> netConnected{0};
+    NetUiState netUi;
 
     /*
      * 启动音量：先统一配置，再应用整组控件。
@@ -1091,9 +1103,18 @@ int main(int argc, char *argv[])
         net_client_set_state_handler(
             netClient,
             [](int connected, void* user) {
-                static_cast<std::atomic<int>*>(user)->store(connected ? 1 : 0);
+                NetUiState* state = static_cast<NetUiState*>(user);
+                state->connected.store(connected ? 1 : 0);
+                if (connected)
+                    state->lastSeenMs.store(steady_ms());
             },
-            &netConnected);
+            &netUi);
+        net_client_set_message_handler(
+            netClient,
+            [](const uint8_t*, size_t, void* user) {
+                static_cast<NetUiState*>(user)->lastSeenMs.store(steady_ms());
+            },
+            &netUi);
         if (net_client_start(netClient) != 0) {
             log_warn("network client could not start", "Net");
             net_client_destroy(netClient);
@@ -2317,6 +2338,7 @@ int main(int argc, char *argv[])
 
     QTimer timer_ui;
     int netTick = 0;
+    unsigned netSeq = 0;
 
     /*
      * 播放按钮使用 make_media_icon 绘制的图标：
@@ -2405,8 +2427,12 @@ int main(int argc, char *argv[])
         /* 顶栏显示系统本地时间。 */
         clockLabel->setText(QTime::currentTime().toString("HH:mm"));
         dateLabel->setText(QDate::currentDate().toString("ddd · MMM d").toUpper());
-        netChip->setText(netConnected.load() ? "NET · ONLINE" : "NET · OFFLINE");
-        netChip->setProperty("tone", netConnected.load() ? "ok" : "warn");
+        const bool netOnline = netUi.connected.load() != 0;
+        const bool netFresh = netOnline &&
+            (steady_ms() - netUi.lastSeenMs.load() < 15000);
+        netChip->setText(!netOnline ? "NET · OFFLINE" :
+                         (netFresh ? "NET · ONLINE" : "NET · STALE"));
+        netChip->setProperty("tone", netFresh ? "ok" : "warn");
         netChip->style()->unpolish(netChip);
         netChip->style()->polish(netChip);
         if (app_step(&app) != 0) {
@@ -2499,12 +2525,15 @@ int main(int argc, char *argv[])
 
         /* 网络遥测：每 1 秒一帧；每 5 秒额外发心跳。 */
         ++netTick;
-        if (netClient && netConnected.load()) {
+        if (netClient && netUi.connected.load()) {
             if (netTick % 10 == 0) {
                 const QString frame = QString(
-                    "{\"type\":\"telemetry\",\"speed\":%1,\"rpm\":%2,"
-                    "\"coolant\":%3,\"fuel\":%4,\"gps\":%5,"
-                    "\"lat\":%6,\"lon\":%7,\"sat\":%8}")
+                    "{\"type\":\"telemetry\",\"seq\":%1,\"uptime_ms\":%2,"
+                    "\"speed\":%3,\"rpm\":%4,"
+                    "\"coolant\":%5,\"fuel\":%6,\"gps\":%7,"
+                    "\"lat\":%8,\"lon\":%9,\"sat\":%10}")
+                    .arg(++netSeq)
+                    .arg(steady_ms())
                     .arg(QString::number(app.vehicle_data.speed_kmh, 'f', 1))
                     .arg(app.vehicle_data.rpm)
                     .arg(QString::number(app.vehicle_data.coolant_c, 'f', 1))
