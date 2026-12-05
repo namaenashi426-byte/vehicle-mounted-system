@@ -23,6 +23,7 @@ add_library(vehicle_core STATIC
     src/services/gps_queue.c
     src/services/audio_mixer.c
     src/services/trip_recorder.c
+    src/services/net_client.c
 )
 
 # 指定 include 头文件查找目录 src, PUBLIC 表示让任何链接了该库的目标自动获得
@@ -42,6 +43,14 @@ add_executable(vehicle_app
 )
 # 链接 C 相关库
 target_link_libraries(vehicle_app PRIVATE
+    vehicle_core
+)
+
+# 板端网络客户端探针：验证长度前缀/心跳/重连
+add_executable(net_client_probe
+    tools/net_client_probe.c
+)
+target_link_libraries(net_client_probe PRIVATE
     vehicle_core
 )
 # C++ 可执行文件
