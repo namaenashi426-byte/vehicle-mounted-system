@@ -61,10 +61,13 @@
 #include <linux/input.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cmath>
 #include <csignal>
 #include <cstring>
 #include <functional>
+
+#include "services/net_client.h"
 
 /* UI 音量 0..100 是感知位置，不是线性振幅。
  * 写声卡前用平方根曲线抬高中间位置；给用户看的仍是百分比。 */
@@ -938,6 +941,8 @@ int main(int argc, char *argv[])
     if (!touchMonitor.start("/dev/input/event1"))
         log_warn("touch multi-contact monitor could not open event1", "Touch");
 
+    std::atomic<int> netConnected{0};
+
     /*
      * 启动音量：先统一配置，再应用整组控件。
      *   旧值不同：取较小值，如 35/80 -> 35/35，避免突然调高音量。
@@ -1067,7 +1072,35 @@ int main(int argc, char *argv[])
     QLabel* readyChip  = make_chip("● READY");
     QLabel* gpsChip    = make_chip("GPS · NO FIX");
     QLabel* tempChip   = make_chip("TEMP --");
+    QLabel* netChip    = make_chip("NET · OFFLINE");
     tempChip->setToolTip("Ambient temperature sensor is not connected");
+
+    const QByteArray netHost = qgetenv("VEHICLE_NET_HOST");
+    const QByteArray netPortText = qgetenv("VEHICLE_NET_PORT");
+    const QString serverHost = netHost.isEmpty() ? "127.0.0.1" : QString::fromUtf8(netHost);
+    bool portOk = false;
+    const int serverPort = netPortText.isEmpty()
+        ? 19000 : netPortText.toInt(&portOk);
+    netChip->setToolTip(QString("TCP %1:%2").arg(serverHost).arg(serverPort));
+    NetClient* netClient = net_client_create(
+        serverHost.toUtf8().constData(),
+        static_cast<uint16_t>(portOk ? serverPort : 19000));
+    if (netClient) {
+        net_client_set_state_handler(
+            netClient,
+            [](int connected, void* user) {
+                static_cast<std::atomic<int>*>(user)->store(connected ? 1 : 0);
+            },
+            &netConnected);
+        if (net_client_start(netClient) != 0) {
+            log_warn("network client could not start", "Net");
+            net_client_destroy(netClient);
+            netClient = nullptr;
+        }
+    } else {
+        log_warn("network client could not be created", "Net");
+    }
+
     QPushButton* volumeChip = new QPushButton("VOL --");
     volumeChip->setObjectName("chip");
     volumeChip->setFlat(true);
@@ -1076,6 +1109,7 @@ int main(int argc, char *argv[])
     statusLayout->addWidget(readyChip);
     statusLayout->addWidget(gpsChip);
     statusLayout->addWidget(tempChip);
+    statusLayout->addWidget(netChip);
     statusLayout->addWidget(volumeChip);
 
     mainLayout->addWidget(statusBar);
@@ -2280,6 +2314,7 @@ int main(int argc, char *argv[])
     });
 
     QTimer timer_ui;
+    int netTick = 0;
 
     /*
      * 播放按钮使用 make_media_icon 绘制的图标：
@@ -2368,6 +2403,10 @@ int main(int argc, char *argv[])
         /* 顶栏显示系统本地时间。 */
         clockLabel->setText(QTime::currentTime().toString("HH:mm"));
         dateLabel->setText(QDate::currentDate().toString("ddd · MMM d").toUpper());
+        netChip->setText(netConnected.load() ? "NET · ONLINE" : "NET · OFFLINE");
+        netChip->setProperty("tone", netConnected.load() ? "ok" : "warn");
+        netChip->style()->unpolish(netChip);
+        netChip->style()->polish(netChip);
         if (app_step(&app) != 0) {
             warningLabel->setText("FAULT");
             readyChip->setText("● FAULT");
@@ -2455,6 +2494,32 @@ int main(int argc, char *argv[])
          */
         healthStatus->style()->unpolish(healthStatus);
         healthStatus->style()->polish(healthStatus);
+
+        /* 网络遥测：每 1 秒一帧；每 5 秒额外发心跳。 */
+        ++netTick;
+        if (netClient && netConnected.load()) {
+            if (netTick % 10 == 0) {
+                const QString frame = QString(
+                    "{\"type\":\"telemetry\",\"speed\":%1,\"rpm\":%2,"
+                    "\"coolant\":%3,\"fuel\":%4,\"gps\":%5,"
+                    "\"lat\":%6,\"lon\":%7,\"sat\":%8}")
+                    .arg(QString::number(app.vehicle_data.speed_kmh, 'f', 1))
+                    .arg(app.vehicle_data.rpm)
+                    .arg(QString::number(app.vehicle_data.coolant_c, 'f', 1))
+                    .arg(app.vehicle_data.fuel_percent)
+                    .arg(app.fix.valid ? 1 : 0)
+                    .arg(QString::number(app.fix.lat, 'f', 6))
+                    .arg(QString::number(app.fix.lon, 'f', 6))
+                    .arg(app.fix.satellites);
+                const QByteArray payload = frame.toUtf8();
+                net_client_send(netClient, payload.constData(),
+                                static_cast<size_t>(payload.size()));
+            }
+            if (netTick % 50 == 0) {
+                const char ping[] = "PING UI";
+                net_client_send(netClient, ping, sizeof(ping) - 1);
+            }
+        }
 
     });
 
@@ -3370,6 +3435,7 @@ int main(int argc, char *argv[])
     int rc = qt_app.exec();
 
     /* 播放停止请求已在 aboutToQuit 中处理；此处保存配置并回收 GPS。 */
+    net_client_destroy(netClient);
     app_shutdown(&app);
     return rc;
 }
