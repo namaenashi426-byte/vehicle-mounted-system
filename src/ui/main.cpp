@@ -1079,12 +1079,14 @@ int main(int argc, char *argv[])
     const QByteArray netPortText = qgetenv("VEHICLE_NET_PORT");
     const QString serverHost = netHost.isEmpty() ? "127.0.0.1" : QString::fromUtf8(netHost);
     bool portOk = false;
-    const int serverPort = netPortText.isEmpty()
+    int serverPort = netPortText.isEmpty()
         ? 19000 : netPortText.toInt(&portOk);
+    if (!portOk || serverPort <= 0 || serverPort > 65535)
+        serverPort = 19000;
     netChip->setToolTip(QString("TCP %1:%2").arg(serverHost).arg(serverPort));
     NetClient* netClient = net_client_create(
         serverHost.toUtf8().constData(),
-        static_cast<uint16_t>(portOk ? serverPort : 19000));
+        static_cast<uint16_t>(serverPort));
     if (netClient) {
         net_client_set_state_handler(
             netClient,
