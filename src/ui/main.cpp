@@ -80,6 +80,7 @@ static int volume_raw_percent(int ui_percent)
 
 struct NetUiState {
     std::atomic<int> connected{0};
+    std::atomic<long long> connectedAtMs{0};
     std::atomic<long long> lastSeenMs{0};
 };
 
@@ -1105,8 +1106,12 @@ int main(int argc, char *argv[])
             [](int connected, void* user) {
                 NetUiState* state = static_cast<NetUiState*>(user);
                 state->connected.store(connected ? 1 : 0);
-                if (connected)
-                    state->lastSeenMs.store(steady_ms());
+                if (connected) {
+                    state->connectedAtMs.store(steady_ms());
+                    state->lastSeenMs.store(0);
+                } else {
+                    state->lastSeenMs.store(0);
+                }
             },
             &netUi);
         net_client_set_message_handler(
@@ -2427,22 +2432,31 @@ int main(int argc, char *argv[])
         /* 顶栏显示系统本地时间。 */
         clockLabel->setText(QTime::currentTime().toString("HH:mm"));
         dateLabel->setText(QDate::currentDate().toString("ddd · MMM d").toUpper());
-        const bool netOnline = netUi.connected.load() != 0;
-        const bool netFresh = netOnline &&
-            (steady_ms() - netUi.lastSeenMs.load() < 15000);
-        netChip->setText(!netOnline ? "NET · OFFLINE" :
-                         (netFresh ? "NET · ONLINE" : "NET · STALE"));
+        const long long netNow = steady_ms();
+        const bool netConnectedNow = netUi.connected.load() != 0;
+        const long long netLastSeen = netUi.lastSeenMs.load();
+        const bool netHasSeen = netConnectedNow && netLastSeen > 0;
+        const bool netFresh = netHasSeen && (netNow - netLastSeen < 15000);
+        netChip->setText(!netConnectedNow ? "NET · OFFLINE" :
+                         (!netHasSeen ? "NET · CONNECTING" :
+                          (netFresh ? "NET · ONLINE" : "NET · STALE")));
         netChip->setProperty("tone", netFresh ? "ok" : "warn");
         netChip->style()->unpolish(netChip);
         netChip->style()->polish(netChip);
 
-        /* TCP 已连但长时间无应用层消息：主动重建连接，处理半开连接。 */
-        if (netClient && netOnline && !netFresh &&
-            steady_ms() - netUi.lastSeenMs.load() >= 15000) {
-            log_warn("network heartbeat stale; reconnecting", "Net");
-            netUi.lastSeenMs.store(steady_ms());
-            netUi.connected.store(0);
-            net_client_reconnect(netClient);
+        /* TCP 连接成功不等于应用层可用；无首条消息或心跳过期都重建。 */
+        if (netClient && netConnectedNow) {
+            const bool noFirstMessage =
+                !netHasSeen && netNow - netUi.connectedAtMs.load() >= 5000;
+            const bool stale = netHasSeen && netNow - netLastSeen >= 15000;
+            if (noFirstMessage || stale) {
+                log_warn(stale ? "network heartbeat stale; reconnecting"
+                               : "network connected but no reply; reconnecting",
+                         "Net");
+                netUi.connected.store(0);
+                netUi.lastSeenMs.store(0);
+                net_client_reconnect(netClient);
+            }
         }
         if (app_step(&app) != 0) {
             warningLabel->setText("FAULT");
